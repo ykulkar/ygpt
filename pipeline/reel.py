@@ -1,0 +1,1113 @@
+"""Day Reel: the day's Dawarich route animation + dishes and photos, timed to the route, with music.
+
+  intro card (day, city in English + Japanese, weather, the comic's title)
+  -> route animation; it pauses at each moment and a polaroid pops in (what, when, where)
+     and a pin with the landmark's name stays on the map where it happened
+  -> Dawarich's own summary card, plus the day's tally
+  -> the comic slides up to close
+  + an original Japanese-style track from music/ (MusicGen, made locally), faded to fit.
+
+All local except landmark names (OpenStreetMap, cached). Usage: reel.py make DAY [ROUTE.mp4] [--out PATH] [--send]
+Without ROUTE.mp4 the route animation is exported from Dawarich with a headless Chrome (dawarich_video.py)."""
+import argparse, datetime as dt, io, json, math, os, re, sqlite3, subprocess, sys, time
+import numpy as np
+import imageio_ffmpeg, requests
+from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import comic  # noqa: E402
+
+JST = comic.JST
+FF = imageio_ffmpeg.get_ffmpeg_exe()
+W, H, FPS = 1080, 1920, 30
+FOOD = os.path.expanduser("~/foodmap/data")
+HOLD, POP = 1.6, 0.25  # seconds paused per moment; pop-in time
+JA = {"Tokyo": "東京", "Kyoto": "京都", "Osaka": "大阪", "Nara": "奈良", "Hakone": "箱根", "Yokohama": "横浜",
+      "Kamakura": "鎌倉", "Nikko": "日光", "Hiroshima": "広島", "Kanazawa": "金沢", "Narita": "成田",
+      "Fujikawaguchiko": "富士河口湖", "Kawaguchiko": "河口湖", "Fujiyoshida": "富士吉田", "Takayama": "高山",
+      "Nagoya": "名古屋", "Kobe": "神戸", "Sapporo": "札幌", "Fukuoka": "福岡", "Tomisato": "富里", "Chiba": "千葉"}
+NUM_JA = "一二三四五六七八九十"
+
+
+def day_ja(n):
+    if n <= 10:
+        k = NUM_JA[n - 1]
+    elif n < 20:
+        k = "十" + NUM_JA[n - 11]
+    else:
+        k = NUM_JA[n // 10 - 1] + "十" + (NUM_JA[n % 10 - 1] if n % 10 else "")
+    return f"{k}日目"
+
+
+def F(sz, weight="Bold"):
+    """Noto Sans CJK JP (covers English and Japanese)."""
+    for f in (f"/usr/share/fonts/opentype/noto/NotoSansCJK-{weight}.ttc", "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc"):
+        if os.path.exists(f):
+            return ImageFont.truetype(f, sz, index=0)
+    return ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", sz)
+
+
+def frames(src):
+    p = subprocess.Popen([FF, "-loglevel", "error", "-i", src, "-vf", f"scale={W}:{H},fps={FPS}",
+                          "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], stdout=subprocess.PIPE)
+    while True:
+        b = p.stdout.read(W * H * 3)
+        if len(b) < W * H * 3:
+            break
+        yield np.frombuffer(b, np.uint8).reshape(H, W, 3)
+    p.wait()
+
+
+def _accent():
+    try:
+        import dawarich_video
+        h = dawarich_video.LOOK["track_color"].lstrip("#")
+        return np.array([int(h[i:i + 2], 16) for i in (0, 2, 4)])
+    except Exception:
+        return np.array([47, 107, 255])
+
+
+ACCENT = _accent()
+
+
+def _is_accent(px):
+    """Pixels in the trail/bar colour (the configured accent, or Dawarich's default blue)."""
+    px = px.astype(int)
+    near = np.abs(px - ACCENT).sum(-1) < 110
+    blue = (px[..., 2] > 180) & (px[..., 0] < 120) & (px[..., 2] - px[..., 0] > 90)
+    return near | blue
+
+
+def progress(a):
+    """Route progress 0..1 read from the coloured bar at the bottom (None on the summary card)."""
+    band = a[1828:1836]
+    xs = np.where(_is_accent(band).any(0))[0]
+    if len(xs) < 3 or xs.min() > 60:
+        return None
+    return min(1.0, (xs.max() - 42) / 984)
+
+
+GLYPHS = None
+
+
+def header_time(a, year_month):
+    """Read 'DD MON YYYY · HH:MM' from the export's header using labelled glyph templates -> unix ts."""
+    global GLYPHS
+    if GLYPHS is None:
+        import pickle
+        GLYPHS = pickle.load(open(os.path.join(HERE, "assets", "dawarich_glyphs.pkl"), "rb"))
+    m = a[38:72, 30:500].max(2) > 150
+    cols, cells, x = m.any(0), [], 0
+    while x < len(cols):
+        if cols[x]:
+            s0 = x
+            while x < len(cols) and cols[x]:
+                x += 1
+            cells.append(m[:, s0:x])
+        x += 1
+    if len(cells) < 10:
+        return None
+    txt = ""
+    for g in cells[:2] + cells[-5:]:
+        ys = np.where(g.any(1))[0]
+        g = g[ys.min():ys.max() + 1]
+        n = np.asarray(Image.fromarray((g * 255).astype(np.uint8)).resize((12, 20), Image.BILINEAR)) > 100
+        d = [(n != c).sum() for c in GLYPHS["cents"]]
+        i = int(np.argmin(d))
+        txt += GLYPHS["names"][i] if d[i] <= 24 else "?"
+    if "?" in txt or txt[4] != ":":
+        return None
+    try:
+        return dt.datetime(year_month[0], year_month[1], int(txt[:2]), int(txt[2:4]), int(txt[5:7]), tzinfo=JST).timestamp()
+    except ValueError:
+        return None
+
+
+def marker(a):
+    """The moving position marker: centre of a solid disc - white (neon looks) or blue (default look);
+    thin route lines are ignored."""
+    s = a[120:1700:2, ::2].astype(int)
+    white = s.min(-1) > 225
+    blue = (s[..., 2] > 170) & (s[..., 0] < 110) & (s[..., 2] - s[..., 0] > 90)
+    for m, k in ((white, 3), (blue, 5)):  # a solid 6x6 (white core) / 10x10 (blue dot) px patch at full size
+        ii = np.pad(m.astype(np.int32), ((1, 0), (1, 0))).cumsum(0).cumsum(1)
+        box = ii[k:, k:] - ii[:-k, k:] - ii[k:, :-k] + ii[:-k, :-k]
+        ys, xs = np.where(box >= k * k)
+        if len(ys):
+            return float(np.median(xs) * 2 + k), float(np.median(ys) * 2 + k + 120)
+    return None
+
+
+# ------------------------------------------------------------------ places
+def _cache(name):
+    p = os.path.join(HERE, "cache", name)
+    try:
+        return p, json.load(open(p))
+    except (OSError, ValueError):
+        return p, {}
+
+
+WORSHIP = re.compile(r"(Shrine|Temple|Jing[uū]|Jinja|-ji\b|Taisha|Tera|Dera|Cathedral)", re.I)
+SIGHT = re.compile(r"(Park|Garden|Castle|Tower|Market|Crossing|Palace|Sky|Hills|Bridge|Gate|Street|Tree|Onsen)", re.I)
+
+
+def landmark(ll):
+    """Candidate names of notable places nearby (shrine/temple > park/garden/castle/crossing > station > museum/other),
+    from OpenStreetMap via Photon; cached. Falls back to the street-level name."""
+    path, c = _cache("landmarks.json")
+    k = f"{ll[0]:.4f},{ll[1]:.4f}"
+    if k in c:
+        return c[k]
+    try:
+        r = requests.get("https://photon.komoot.io/reverse", params={
+            "lat": ll[0], "lon": ll[1], "radius": 0.45, "limit": 20, "lang": "en",
+            "osm_tag": ["amenity:place_of_worship", "tourism:attraction", "tourism:museum", "tourism:viewpoint", "leisure:park",
+                        "leisure:garden", "historic:castle", "railway:station"]},
+            headers={"User-Agent": comic.UA}, timeout=20).json()
+    except Exception:
+        return comic.place_name(ll)
+    cands = []
+    for i, f in enumerate(r.get("features", [])):
+        p = f["properties"]
+        nm = p.get("name") or ""
+        if not nm or re.search(r"[\u3040-\u30ff\u4e00-\u9fff]", nm):
+            continue
+        nm = re.sub(r"\s+(Main Shrine|Main Hall|Honden|Haiden)$", "", nm)
+        if re.fullmatch(r"(Main|Inner|Outer|Old)\s.*", nm):
+            continue
+        kind = f"{p.get('osm_key')}:{p.get('osm_value')}"
+        if kind == "railway:station":
+            rank, nm = 2, nm if "Station" in nm else nm + " Station"
+        elif WORSHIP.search(nm):
+            rank = 0
+        elif SIGHT.search(nm) or kind in ("leisure:park", "leisure:garden", "historic:castle", "tourism:viewpoint"):
+            rank = 1
+        else:
+            rank = 3
+        cands.append(((rank, i), nm))
+    seen, ordered = set(), []
+    for _, nm in sorted(cands):
+        if nm not in seen:
+            seen.add(nm)
+            ordered.append(nm)
+    c[k] = ordered[:8] or [comic.place_name(ll)]
+    json.dump(c, open(path, "w"), ensure_ascii=False)
+    return c[k]
+
+
+def name_places(ms):
+    """One Claude call picks the best-known name for each photo's place from the nearby OpenStreetMap candidates,
+    using the photo's caption (e.g. Shibuya skyline -> 'Shibuya Crossing', not a tiny shrine nearby).
+    Falls back to the top-ranked candidate."""
+    todo = [m for m in ms if m["kind"] in ("photo", "clip") and m.get("cands")]
+    if not todo:
+        return
+    path, c = _cache("place_choice.json")
+    ask = []
+    for i, m in enumerate(todo):
+        k = f"{m['ll'][0]:.4f},{m['ll'][1]:.4f}|{m['title'][:40]}"
+        m["_k"] = k
+        if k in c:
+            m["where"] = m["pin"] = c[k]
+        else:
+            ask.append({"id": i, "photo": m["title"] or "a video", "nearby": m["cands"]})
+    if ask:
+        prompt = ("For each travel photo in Japan, give the short, well-known place name a traveller would put on a "
+                  "postcard (e.g. 'Sensō-ji', 'Meiji Jingu', 'Shibuya Crossing', 'Shinjuku Gyoen'). Use the nearby "
+                  "OpenStreetMap names as evidence; you may shorten or generalise one (a famous area or landmark), but "
+                  "do not invent places that are not supported by them or the caption. Max 24 characters.\n"
+                  'Reply with JSON only: {"names": {"<id>": "<name>", ...}}\n\n' + json.dumps(ask, ensure_ascii=False))
+        got = {}
+        try:
+            sandbox = os.path.join(HERE, "cache", "claude-empty")
+            os.makedirs(sandbox, exist_ok=True)
+            r = subprocess.run([comic.CLAUDE_BIN, "-p", "--tools", "", "--no-session-persistence", "--output-format", "json",
+                                "--system-prompt", "You label travel photos with place names. Reply with JSON only."],
+                               input=prompt, capture_output=True, text=True, timeout=180, cwd=sandbox)
+            txt = json.loads(r.stdout)["result"]
+            got = json.loads(txt[txt.find("{"): txt.rfind("}") + 1]).get("names", {})
+        except Exception as e:
+            print("place names: claude unavailable, using OpenStreetMap ranking", str(e)[:60])
+        for a in ask:
+            m = todo[a["id"]]
+            nm = (got.get(str(a["id"])) or "").strip()[:28] or m["cands"][0]
+            m["where"] = m["pin"] = nm
+            if got:
+                c[m["_k"]] = nm
+        json.dump(c, open(path, "w"), ensure_ascii=False)
+
+
+def city_of(ll):
+    path, c = _cache("cities.json")
+    k = f"{ll[0]:.2f},{ll[1]:.2f}"
+    if k not in c:
+        try:
+            r = requests.get("https://nominatim.openstreetmap.org/reverse",
+                             params={"lat": ll[0], "lon": ll[1], "format": "json", "zoom": 10, "accept-language": "en"},
+                             headers={"User-Agent": comic.UA}, timeout=20).json()
+            a = r.get("address", {})
+            st = {"JP-13": "Tokyo", "JP-27": "Osaka", "JP-26": "Kyoto"}.get(a.get("ISO3166-2-lvl4"), "")
+            c[k] = (st if st in ("Tokyo", "Osaka", "Kyoto") else
+                    (a.get("city") or a.get("town") or a.get("village") or a.get("county") or "")).replace(" City", "")
+            json.dump(c, open(path, "w"), ensure_ascii=False)
+        except Exception:
+            return ""
+    return c[k]
+
+
+# ------------------------------------------------------------------ moments
+def moments(day):
+    out = []
+    c = sqlite3.connect(f"file:{FOOD}/food.db?mode=ro", uri=True)
+    for taken, name, rest, photo, lat, lon, hood in c.execute(
+            "select taken_at,name_en,restaurant,photo,lat,lon,neighbourhood from dishes "
+            "where taken_at like ? and status!='error' order by taken_at", (day + "%",)):
+        p = os.path.join(FOOD, "photos", photo or "")
+        if os.path.exists(p):
+            rest_en = (rest or "").split(" / ")[0]
+            if rest_en and any(ord(ch) > 0x2FFF for ch in rest_en) and " / " in (rest or ""):
+                rest_en = rest.split(" / ")[1]
+            ts = dt.datetime.fromisoformat(taken).timestamp()
+            out.append({"ts": ts, "img": Image.open(p), "kind": "food",
+                        "title": name, "where": rest_en or hood or "", "ll": (lat, lon) if lat else None,
+                        "pin": rest_en or hood or "", "motion_at": ts})
+    hl = os.path.join(HERE, "out", "highlights.json")
+    if os.path.exists(hl):
+        import distill
+        keys = distill.keys()
+        for h in json.load(open(hl)).get(day, []):
+            try:
+                r = requests.get(f"{comic.CFG['immich_url']}/api/assets/{h['asset']}/thumbnail", params={"size": "preview"},
+                                 headers={"x-api-key": keys.get(h.get("phone", "yogesh")) or next(iter(keys.values()))},
+                                 timeout=30)
+                img = Image.open(io.BytesIO(r.content))
+            except Exception:
+                continue
+            ll = tuple(h["ll"]) if h.get("ll") else None
+            cands = landmark(ll) if ll else []
+            out.append({"ts": dt.datetime.fromisoformat(h["taken"].replace("Z", "+00:00")).timestamp(), "img": img,
+                        "kind": "photo", "title": h.get("caption", ""), "cands": cands, "ll": ll,
+                        "where": cands[0] if cands else "", "pin": cands[0] if cands else "",
+                        "asset": h["asset"], "key": keys.get(h.get("phone", "yogesh")) or next(iter(keys.values()))})
+    import clips
+    try:  # the day's real videos, best few seconds each (with their sound)
+        import distill
+        notes = {n.get("asset"): n for n in distill._cache().values()}
+        for v in clips.real_clips(day):
+            ll = tuple(v["ll"]) if v.get("ll") else None
+            cands = landmark(ll) if ll else []
+            out.append({"ts": v["ts"], "kind": "clip", "clip": v, "ll": ll, "cands": cands,
+                        "title": (notes.get(v["id"]) or {}).get("summary", ""),
+                        "where": cands[0] if cands else "", "pin": cands[0] if cands else ""})
+    except Exception as e:
+        print("real clips unavailable:", e)
+    out.sort(key=lambda m: m["ts"])
+    keep = []
+    for m in out:  # the same dish shot twice in a minute -> keep one
+        if keep and m["kind"] == keep[-1]["kind"] == "food" and m["ts"] - keep[-1]["ts"] < 90:
+            continue
+        keep.append(m)
+    name_places(keep)
+    for m in keep:  # living photos: the phone's own motion clip, else an AI-animated one if made (living.py)
+        if m["kind"] == "clip":
+            continue
+        path = None
+        try:
+            path = clips.motion_for(m["asset"], m["key"]) if m.get("asset") else clips.motion_at(m["motion_at"])
+        except Exception:
+            pass
+        ai = os.path.join(HERE, "cache", "living", f"{m.get('asset') or int(m['ts'])}.mp4")
+        if not path and os.path.exists(ai):
+            path, m["ai_motion"] = ai, True
+        if path:
+            try:
+                fr = clips.frames_of(path, size=(640, 640))
+                if len(fr) >= 10:
+                    m["motion"] = fr
+            except Exception:
+                pass
+    print("living photos:", sum(1 for m in keep if m.get("motion")), "| real clips:", sum(m["kind"] == "clip" for m in keep))
+    return keep
+
+
+# ------------------------------------------------------------------ drawing
+def ease(x):
+    x = max(0.0, min(1.0, x))
+    return 1 + 2.70158 * (x - 1) ** 3 + 1.70158 * (x - 1) ** 2  # back-out "pop"
+
+
+def smooth(x):
+    x = max(0.0, min(1.0, x))
+    return x * x * (3 - 2 * x)
+
+
+def fit_text(d, text, sz, maxw, weight="Bold"):
+    while sz > 22 and d.textlength(text, font=F(sz, weight)) > maxw:
+        sz -= 2
+    while d.textlength(text, font=F(sz, weight)) > maxw and len(text) > 4:
+        text = text[:-2].rstrip() + "…"
+    return text, F(sz, weight)
+
+
+def _blur(a, r):
+    """Box blur (radius r) of a 2-D float array, edges padded."""
+    a = np.pad(a.astype(np.float64), r, mode="edge")
+    k = 2 * r + 1
+    c = np.cumsum(np.pad(a, ((1, 0), (0, 0))), 0)
+    a = (c[k:] - c[:-k]) / k
+    c = np.cumsum(np.pad(a, ((0, 0), (1, 0))), 1)
+    return ((c[:, k:] - c[:, :-k]) / k).astype(np.float32)
+
+
+def scrub(a, box, thr=68):
+    """Paint text out of a region, filling it from the surrounding map (blur of what's around, text excluded).
+    The clock is read from the original frame first, so timing is unaffected."""
+    x0, y0, x1, y1 = box
+    reg = a[y0:y1, x0:x1].astype(np.float32)
+    g = reg.mean(2)
+    neutral = (reg.max(2) - reg.min(2)) < 40  # white/grey lettering, not the coloured map or trail
+    m = ((g > thr) & neutral).astype(np.float32)
+    m = (_blur(m, 5) > 0.01).astype(np.float32)  # grow to catch the soft edges of the letters
+    keep = 1 - m
+    out = reg.copy()
+    for ch in range(3):
+        num = _blur(reg[..., ch] * keep, 20)
+        den = _blur(keep, 20) + 1e-3
+        fill = num / den
+        out[..., ch] = reg[..., ch] * keep + fill * m
+    a = a.copy()
+    a[y0:y1, x0:x1] = np.clip(out, 0, 255).astype(np.uint8)
+    return a
+
+
+def brand(im, summary=False):
+    """'yGPT' where Dawarich's own link used to be (the export is made with its watermark off)."""
+    d = ImageDraw.Draw(im)
+    if summary:
+        d.ellipse([51, 1850, 67, 1866], fill=tuple(int(v) for v in ACCENT) + (255,))
+        d.text((84, 1858), "yGPT", font=F(32, "Regular"), fill=(236, 236, 236, 255), anchor="lm")
+    else:
+        f = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf", 27)
+        txt = "y G P T"
+        d.text((540, 1868), txt, font=f, fill=(205, 205, 205, 255), anchor="mm")
+    return im
+
+
+def route_shape(img, day):
+    """Like spotting shapes in clouds: Claude looks at the day's finished route and says what it resembles."""
+    path, c = _cache("shapes.json")
+    if day in c:
+        return c[day]
+    import uuid
+    qa = os.path.join(HERE, "cache", "claude-qa")
+    os.makedirs(qa, exist_ok=True)
+    fn = f"route-{uuid.uuid4().hex[:8]}.jpg"
+    im = img.convert("RGB")
+    im.crop((0, 150, W, 1500)).save(os.path.join(qa, fn), quality=90)
+    shape = None
+    try:
+        r = subprocess.run([comic.CLAUDE_BIN, "-p", "--tools", "Read", "--allowedTools", "Read", "--no-session-persistence",
+                            "--output-format", "json", "--system-prompt", "You find playful shapes in drawings. JSON only."],
+                           input=(f"Read the image file ./{fn}. It is a map with one day's travel route drawn as a coloured "
+                                  "line. Like finding shapes in clouds, what does the route's overall outline look like? "
+                                  "Pick something charming and recognisable (an animal, an object, a Japanese thing), "
+                                  "1-4 words with an article, e.g. 'a fox', 'a crane in flight', 'a sleeping cat', "
+                                  "'a bowl of ramen'. Reply {\"shape\": \"...\"}"),
+                           capture_output=True, text=True, timeout=180, cwd=qa)
+        txt = json.loads(r.stdout)["result"]
+        shape = json.loads(txt[txt.find("{"): txt.rfind("}") + 1]).get("shape", "").strip()[:32] or None
+    except Exception as e:
+        print("route shape: claude unavailable", str(e)[:60])
+    finally:
+        try:
+            os.remove(os.path.join(qa, fn))
+        except OSError:
+            pass
+    if shape:
+        c[day] = shape
+        json.dump(c, open(path, "w"), ensure_ascii=False)
+    return shape
+
+
+CARD = "polaroid"  # "material" for rounded Material cards (set per style in make)
+
+
+def out_cubic(x):
+    x = max(0.0, min(1.0, x))
+    return 1 - (1 - x) ** 3
+
+
+class Card:
+    """A polaroid with a quick, subtle life: it slides up, fades in and swings into its tilt (~0.4 s), the photo
+    slowly drifts closer while it's up (Ken Burns), it eases back and dims when the next one arrives, and it
+    sinks away when its moment is over."""
+    TILTS = (-6, 5, -3, 7)
+
+    def __init__(self, m, i, born):
+        self.m, self.i, self.born = m, i, born
+        self.retired = self.exiting = None
+        src = ImageOps.exif_transpose(m["img"]).convert("RGB")
+        self.photo = ImageOps.fit(src, (640, 640))  # a little larger than shown, so it can zoom without blur
+        self.frame = self._frame()
+        self.rot = self.TILTS[i % 4]
+
+    def _frame(self):
+        m = self.m
+        if CARD == "material":
+            return self._frame_material()
+        card = Image.new("RGB", (600, 770), "#fbfaf6")
+        d = ImageDraw.Draw(card)
+        t = dt.datetime.fromtimestamp(m["ts"], JST).strftime("%H:%M")
+        title, f = fit_text(d, m["title"], 38, 556)
+        d.text((300, 618), title, font=f, fill="#222", anchor="mm")
+        if m["where"]:
+            sub_t, fs = fit_text(d, m["where"], 28, 400, "Regular")
+            e = comic.emoji_img("📍", 30)
+            wsub = d.textlength(sub_t, font=fs)
+            x0 = 300 - (wsub + 38) / 2
+            card.paste(e, (int(x0), 662), e)
+            d.text((x0 + 38, 677), sub_t, font=fs, fill="#555", anchor="lm")
+        d.text((40, 735), t, font=F(26, "Regular"), fill="#888", anchor="lm")
+        try:
+            e = comic.emoji_img("🍜" if m["kind"] == "food" else "📸", 56)
+            card.paste(e, (520, 702), e)
+        except Exception:
+            pass
+        return card
+
+    def _frame_material(self):
+        """Material card: full-bleed photo with rounded top, title, a place chip and the time."""
+        import styles
+        m = self.m
+        card = Image.new("RGB", (600, 770), (255, 255, 255))
+        d = ImageDraw.Draw(card)
+        title, f = fit_text(d, m["title"], 34, 540)
+        d.text((30, 618), title, font=f, fill=styles.M_ON, anchor="lm")
+        x = 30
+        if m["where"]:
+            wt, fs = fit_text(d, m["where"], 26, 380, "Bold")
+            c = styles.chip(wt, fs, h=50)
+            card.paste(c, (x, 662), c)
+            x += c.width + 12
+        t = dt.datetime.fromtimestamp(m["ts"], JST).strftime("%H:%M")
+        d.text((570, 687), t, font=F(26, "Regular"), fill=styles.M_VAR, anchor="rm")
+        return card
+
+    def draw(self, base, f):
+        if CARD == "material":
+            return self._draw_material(base, f)
+        age = f - self.born
+        p = age / (0.4 * FPS)
+        dy = 150 * (1 - out_cubic(p))
+        rot = self.rot + (9 if self.i % 2 else -9) * (1 - ease(p))
+        scale = 0.93 + 0.07 * ease(p)
+        alpha = smooth(p * 1.8)
+        dim = 0.0
+        if self.retired is not None:
+            q = smooth((f - self.retired) / 9)
+            scale *= 1 - 0.15 * q
+            dim = 0.14 * q
+        if self.exiting is not None:
+            e = smooth((f - self.exiting) / 10)
+            dy += 140 * e * e
+            alpha *= 1 - e
+        if alpha <= 0.01:
+            return base
+        z = 1 + 0.07 * min(1.0, age / (5 * FPS))  # slow push-in on the photo
+        cw = int(560 / z * 640 / 560)
+        o = (640 - cw) // 2
+        card = self.frame.copy()
+        ph = self.photo
+        mo = self.m.get("motion")
+        if mo:  # living photo: the phone's motion clip plays, back and forth, while the card is up
+            n = len(mo)
+            k = age % (2 * n - 2) if n > 1 else 0
+            ph = mo[k if k < n else 2 * n - 2 - k]
+        card.paste(ph.crop((o, o, o + cw, o + cw)).resize((560, 560), Image.BICUBIC), (20, 20))
+        if dim:
+            card = Image.blend(card, Image.new("RGB", card.size, "black"), dim)
+        c = card.convert("RGBA").resize((int(600 * scale), int(770 * scale)), Image.BICUBIC)
+        c = c.rotate(rot, expand=True, resample=Image.BICUBIC)
+        if alpha < 1:
+            c.putalpha(c.split()[3].point(lambda v: int(v * alpha)))
+        cx, cy = (330 if self.i % 2 == 0 else 750), int(640 + dy)
+        sh = Image.new("RGBA", c.size, (0, 0, 0, 0))
+        sh.paste((0, 0, 0, int(110 * alpha)), (0, 0), c.split()[3])
+        lift = 1 - out_cubic(p)  # shadow is wider and softer while the card is still "in the air"
+        base.alpha_composite(sh.filter(ImageFilter.GaussianBlur(8 + 10 * lift)),
+                             (cx - c.width // 2 + 12 + int(10 * lift), cy - c.height // 2 + 18 + int(20 * lift)))
+        base.alpha_composite(c, (cx - c.width // 2, cy - c.height // 2))
+        return base
+
+
+    def _draw_material(self, base, f):
+        """Calm motion: fade + rise with a decelerating curve, no tilt; recedes slightly when the next arrives."""
+        import styles
+        age = f - self.born
+        p = age / (0.35 * FPS)
+        dy = 60 * (1 - out_cubic(p))
+        scale = 0.96 + 0.04 * out_cubic(p)
+        alpha = smooth(p * 1.5)
+        if self.retired is not None:
+            q = smooth((f - self.retired) / 9)
+            scale *= 1 - 0.1 * q  # recedes, stays solid
+        if self.exiting is not None:
+            e = smooth((f - self.exiting) / 9)
+            dy += 50 * e
+            alpha *= 1 - e
+        if alpha <= 0.01:
+            return base
+        z = 1 + 0.04 * min(1.0, age / (5 * FPS))
+        cw = int(600 / z * 640 / 600)
+        o = (640 - cw) // 2
+        ph = self.photo
+        mo = self.m.get("motion")
+        if mo:
+            n = len(mo)
+            k = age % (2 * n - 2) if n > 1 else 0
+            ph = mo[k if k < n else 2 * n - 2 - k]
+        card = self.frame.copy()
+        card.paste(ph.crop((o, o, o + cw, o + cw)).resize((600, 580), Image.BICUBIC), (0, 0))
+        c = styles.rounded(card, 36).resize((int(600 * scale), int(770 * scale)), Image.BICUBIC)
+        cx, cy = (330 if self.i % 2 == 0 else 750), 700 + dy
+        styles.elevate(base, c, cx - c.width / 2, cy - c.height / 2, level=3, alpha=alpha)
+        return base
+
+
+class ClipCard:
+    """A real video moment: a big framed clip with its own sound. Slides up, plays, sinks away."""
+
+    def __init__(self, m, born, enter=8):
+        import clips
+        v = m["clip"]
+        self.m, self.born, self.enter = m, born, enter
+        self.frames = clips.frames_of(v["path"], v["start"], v["dur"], size=(760, 1240), fit="contain")
+        self.n = len(self.frames)
+        self.exiting = None
+        d = ImageDraw.Draw(Image.new("RGB", (10, 10)))
+        self.label, self.lf = fit_text(d, m["where"] or "", 34, 640)
+
+    @property
+    def length(self):
+        return self.enter + self.n
+
+    def draw(self, base, f):
+        age = f - self.born
+        p = age / self.enter
+        k = min(max(0, age - self.enter), self.n - 1)
+        im = self.frames[k]
+        w, h = im.size
+        if CARD == "material":
+            card = Image.new("RGBA", (w, h + 90), (255, 255, 255, 255))
+            card.paste(im, (0, 0))
+            w, h = w - 28, h - 14  # keep the label positions below the video
+        else:
+            card = Image.new("RGBA", (w + 28, h + 96), (251, 250, 246, 255))
+            card.paste(im, (14, 14))
+        d = ImageDraw.Draw(card)
+        e = comic.emoji_img("🎥", 40)
+        card.alpha_composite(e, (22, h + 30))
+        if self.label:
+            d.text((74, h + 50), self.label, font=self.lf, fill="#333", anchor="lm")
+        d.text((w + 10, h + 50), dt.datetime.fromtimestamp(self.m["ts"], JST).strftime("%H:%M"),
+               font=F(28, "Regular"), fill="#888", anchor="rm")
+        dy = 180 * (1 - out_cubic(p))
+        alpha = smooth(p * 1.6)
+        if self.exiting is not None:
+            e2 = smooth((f - self.exiting) / 9)
+            dy += 160 * e2 * e2
+            alpha *= 1 - e2
+        if alpha <= 0.01:
+            return base
+        if CARD == "material":
+            import styles
+            base.alpha_composite(Image.new("RGBA", (W, H), styles.M_SURFACE + (int(150 * alpha),)))
+            c = styles.rounded(card, 36)
+            x, y = (W - c.width) / 2, (H - c.height) / 2 + 20 + dy * 0.4
+            styles.elevate(base, c, x, y, level=3, alpha=alpha)
+            return base
+        dim = Image.new("RGBA", (W, H), (0, 0, 0, int(120 * alpha)))  # the map steps back while the clip plays
+        base.alpha_composite(dim)
+        c = card.rotate(-1.5, expand=True, resample=Image.BICUBIC)
+        if alpha < 1:
+            c.putalpha(c.split()[3].point(lambda v: int(v * alpha)))
+        x, y = (W - c.width) // 2, int((H - c.height) // 2 - 40 + dy)
+        sh = Image.new("RGBA", c.size, (0, 0, 0, 0))
+        sh.paste((0, 0, 0, int(130 * alpha)), (0, 0), c.split()[3])
+        base.alpha_composite(sh.filter(ImageFilter.GaussianBlur(12)), (x + 14, y + 22))
+        base.alpha_composite(c, (x, y))
+        return base
+
+
+# ------------------------------------------------------------------ teamLab-style light
+PALETTE = [(255, 110, 199), (255, 168, 76), (255, 232, 120), (110, 236, 255), (186, 140, 255), (255, 255, 255)]
+
+
+def glow(im, strength=0.6):
+    """Bloom: bright neon lines get a soft halo (screen-blended), like light on a dark wall."""
+    small = np.asarray(im.convert("RGB").resize((270, 480), Image.BILINEAR)).astype(np.float32)
+    lum = small.max(-1, keepdims=True)
+    hi = small * np.clip((lum - 120) / 135, 0, 1)
+    halo = np.asarray(Image.fromarray(hi.astype(np.uint8)).filter(ImageFilter.GaussianBlur(5))
+                      .resize((W, H), Image.BILINEAR)).astype(np.float32) / 255 * strength
+    a = np.asarray(im.convert("RGB")).astype(np.float32) / 255
+    out = 1 - (1 - a) * (1 - halo)
+    return Image.fromarray((out * 255).astype(np.uint8)).convert("RGBA")
+
+
+_SPRITES = {}
+
+
+def flower(color, size):
+    """A glowing five-petal flower of light."""
+    size = max(6, int(size) // 2 * 2)
+    k = (color, size)
+    if k not in _SPRITES:
+        S = 96
+        lay = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+        d = ImageDraw.Draw(lay)
+        for i in range(5):
+            ang = math.radians(i * 72)
+            cx, cy = S / 2 + 15 * math.cos(ang), S / 2 + 15 * math.sin(ang)
+            d.ellipse([cx - 13, cy - 13, cx + 13, cy + 13], fill=color + (210,))
+        d.ellipse([S / 2 - 8, S / 2 - 8, S / 2 + 8, S / 2 + 8], fill=(255, 255, 240, 255))
+        halo = lay.filter(ImageFilter.GaussianBlur(9))
+        halo.alpha_composite(lay)
+        _SPRITES[k] = halo.resize((size, size), Image.LANCZOS)
+    return _SPRITES[k]
+
+
+class Petals:
+    """Flowers of light that drift up from wherever you are, and bloom in bursts where a pin drops."""
+
+    def __init__(self, seed=7):
+        self.p = []
+        self.rnd = np.random.default_rng(seed)
+        self.last = None
+
+    def emit(self, x, y, n=2, burst=False):
+        r = self.rnd
+        for _ in range(n):
+            ang = r.uniform(0, 2 * math.pi)
+            sp = r.uniform(2.5, 7.5) if burst else r.uniform(0.3, 1.6)
+            self.p.append({"x": x + r.normal(0, 6), "y": y + r.normal(0, 6), "vx": math.cos(ang) * sp,
+                           "vy": math.sin(ang) * sp - (0.4 if burst else 0.9), "age": 0,
+                           "life": int(r.uniform(26, 48) if burst else r.uniform(34, 62)),
+                           "size": r.uniform(26, 58) if burst else r.uniform(18, 40),
+                           "c": PALETTE[int(r.integers(len(PALETTE)))], "ph": r.uniform(0, 6.3)})
+
+    def follow(self, xy):
+        """Called on map frames with the marker position: emit while moving."""
+        if xy and self.last and math.hypot(xy[0] - self.last[0], xy[1] - self.last[1]) > 1.5:
+            self.emit(*xy, n=3)
+        self.last = xy or self.last
+
+    def draw(self, im):
+        keep = []
+        for q in self.p:
+            q["age"] += 1
+            if q["age"] > q["life"]:
+                continue
+            q["x"] += q["vx"] + 0.6 * math.sin(q["ph"] + q["age"] / 7)
+            q["y"] += q["vy"]
+            q["vx"] *= 0.95
+            q["vy"] = q["vy"] * 0.95 - 0.03
+            t = q["age"] / q["life"]
+            a = min(1.0, q["age"] / 5) * (1 - t) ** 1.3
+            s = q["size"] * (0.6 + 0.6 * min(1.0, q["age"] / 8))
+            sp = flower(q["c"], s)
+            if a < 0.98:
+                sp = sp.copy()
+                sp.putalpha(sp.split()[3].point(lambda v, a=a: int(v * a)))
+            x, y = int(q["x"] - sp.width / 2), int(q["y"] - sp.height / 2)
+            if -sp.width < x < W and -sp.height < y < H:
+                sx, sy = max(0, -x), max(0, -y)
+                sw, sh = min(sp.width, W - x), min(sp.height, H - y)
+                if sw > sx and sh > sy:
+                    im.alpha_composite(sp.crop((sx, sy, sw, sh)), (max(0, x), max(0, y)))
+            keep.append(q)
+        self.p = keep
+        return im
+
+
+def pin_layer(pins, now_i, icons=True):
+    """Pins dropped so far: a small icon at the spot and the place's name in a pill (labels skip if crowded)."""
+    lay = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    d = ImageDraw.Draw(lay)
+    placed = []
+    for p in pins:
+        age = now_i - p["at"]
+        if age < 0:
+            continue
+        s = ease(age / 9)
+        x, y = p["xy"]
+        y = y - 40 * (1 - out_cubic(age / 8)) * (1 if age < 8 else 0)
+        r = int(26 * s)
+        if r < 2:
+            continue
+        if not icons:
+            pass
+        else:
+            d.ellipse([x - r, y - r, x + r, y + r], fill=(255, 255, 255, 235), outline=(214, 69, 65, 255), width=4)
+        try:
+            if not icons:
+                raise ValueError
+            e = comic.emoji_img(p["icon"], max(8, int(30 * s)))
+            lay.alpha_composite(e, (int(x - e.width / 2), int(y - e.height / 2)))
+        except Exception:
+            pass
+        name = p["name"]
+        if not name or any(abs(x - px) < 220 and abs(y - py) < 46 for px, py in placed) or s < 0.6:
+            continue
+        name, f = fit_text(d, name, 26, 330)
+        tw = d.textlength(name, font=f)
+        lx = min(max(x + 34, 12), W - tw - 36)
+        if x + 34 + tw + 24 > W:  # flip to the left of the pin near the right edge
+            lx = max(12, x - 34 - tw - 24)
+        if CARD == "material":
+            d.rounded_rectangle([lx, y - 22, lx + tw + 24, y + 22], radius=22, fill=(255, 255, 255, 240),
+                                outline=(202, 196, 208, 255), width=2)
+            d.text((lx + 12, y), name, font=f, fill=(29, 27, 32), anchor="lm")
+        else:
+            d.rounded_rectangle([lx, y - 22, lx + tw + 24, y + 22], radius=22, fill=(20, 20, 24, 215))
+            d.text((lx + 12, y), name, font=f, fill="white", anchor="lm")
+        placed.append((x, y))
+    return lay
+
+
+def intro(first, day, day_no, city, title, weather, st=None):
+    """2.8 s title card over the first map frame, in the style's look."""
+    import styles
+    st = st or styles.get("teamlab", day, day_no, {})
+    base = st.intro_bg(first)
+    out = []
+    d0 = dt.date.fromisoformat(day)
+    lines = st.intro_lines(day_no, city, JA.get(city, ""), d0.strftime("%A · %d %B %Y"), weather, title)
+    cols = st.intro_cols
+    n = int(2.8 * FPS)
+    for k in range(n):
+        fr = base.copy()
+        lay = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        d = ImageDraw.Draw(lay)
+        for j, (txt, f, y) in enumerate(lines):
+            if not txt:
+                continue
+            a = smooth((k - j * 3) / 10)
+            if d.textlength(txt, font=f) > W - 80:
+                sz = f.size
+                while sz > 20 and d.textlength(txt, font=f.font_variant(size=sz)) > W - 80:
+                    sz -= 2
+                f = f.font_variant(size=sz)
+            c = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+            ImageDraw.Draw(c).text((W // 2, y + int(30 * (1 - a))), txt, font=f, fill=cols[j % len(cols)], anchor="mm")
+            c.putalpha(c.split()[3].point(lambda v, a=a: int(v * a)))
+            lay.alpha_composite(c)
+        if st.intro_glow:
+            fr.alpha_composite(lay.filter(ImageFilter.GaussianBlur(14)))  # text glows
+        fr.alpha_composite(lay)
+        fr = st.intro_fx(fr, k)
+        if k > n - 10:  # fade into the map
+            first_g = st.grade(Image.fromarray(first).convert("RGBA"))
+            fr = Image.blend(fr, first_g, (k - (n - 10)) / 10)
+        out.append(fr)
+    return out
+
+
+def tally(fr, ms, k, color="white"):
+    n_food = sum(m["kind"] == "food" for m in ms)
+    n_ph = sum(m["kind"] == "photo" for m in ms)
+    places = len({m["pin"] for m in ms if m["pin"]})
+    parts = [p for p in (f"🍜 {n_food} dishes" if n_food else "", f"📸 {n_ph} photos" if n_ph else "",
+                         f"📍 {places} places" if places else "") if p]
+    if not parts:
+        return fr
+    a = smooth(k / 12)
+    lay = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    d = ImageDraw.Draw(lay)
+    f = F(40, "Bold")
+    x, y = 60, 1340
+    for p in parts:
+        ic, txt = p.split(" ", 1)
+        e = comic.emoji_img(ic, 46)
+        lay.alpha_composite(e, (x, y - 23))
+        d.text((x + 58, y), txt, font=f, fill=color, anchor="lm")
+        x += 58 + int(d.textlength(txt, font=f)) + 50
+    lay.putalpha(lay.split()[3].point(lambda v: int(v * a)))
+    fr = fr.copy()
+    fr.alpha_composite(lay)
+    return fr
+
+
+# ------------------------------------------------------------------ build
+def projection(src, ym, day):
+    """Fit screen x,y <- (lon, mercator lat) from where the marker is at each header time (overview camera is fixed)."""
+    nxt = (dt.date.fromisoformat(day) + dt.timedelta(days=1)).isoformat()
+    pts = comic.trail(day) + comic.trail(nxt)[:200]
+    if len(pts) < 5:
+        return None
+    ts = np.array([p[0] for p in pts], float)
+    lat = np.array([p[1][0] for p in pts]); lon = np.array([p[1][1] for p in pts])
+    A, B = [], []
+    for i, a in enumerate(frames(src)):
+        if i % 3 or progress(a) is None:
+            continue
+        t, m = header_time(a, ym), marker(a)
+        if not (t and m):
+            continue
+        j = np.searchsorted(ts, t + 30)
+        if j == 0 or j >= len(ts) or ts[j] - ts[j - 1] > 900:
+            continue
+        w = (t + 30 - ts[j - 1]) / max(1, ts[j] - ts[j - 1])
+        la, lo = lat[j - 1] + w * (lat[j] - lat[j - 1]), lon[j - 1] + w * (lon[j] - lon[j - 1])
+        A.append((lo, math.degrees(math.log(math.tan(math.pi / 4 + math.radians(la) / 2)))))
+        B.append(m)
+    if len(A) < 12:
+        return None
+    A, B = np.array(A), np.array(B)
+    best = None
+    for _ in range(2):  # fit, drop the worst 20 % (minute-resolution clock, GPS noise), refit
+        Mx = np.c_[A[:, 0], np.ones(len(A))]
+        My = np.c_[A[:, 1], np.ones(len(A))]
+        cx = np.linalg.lstsq(Mx, B[:, 0], rcond=None)[0]
+        cy = np.linalg.lstsq(My, B[:, 1], rcond=None)[0]
+        err = np.hypot(Mx @ cx - B[:, 0], My @ cy - B[:, 1])
+        best = (cx, cy, float(np.median(err)))
+        keep = err <= np.percentile(err, 80)
+        A, B = A[keep], B[keep]
+    cx, cy, med = best
+    print(f"map projection: {len(A)} fixes, median error {med:.0f}px")
+    if med > 45 or cx[0] <= 0 or cy[0] >= 0:
+        return None
+    return lambda la, lo: (cx[0] * lo + cx[1],
+                           cy[0] * math.degrees(math.log(math.tan(math.pi / 4 + math.radians(la) / 2))) + cy[1])
+
+
+def ground_start(day):
+    """After a flight (a >300 km jump between points), start the route at the landing so the map isn't all ocean."""
+    pts = comic.trail(day)
+    start = None
+    for (t0, a), (t1, b) in zip(pts, pts[1:]):
+        if comic.km(a, b) > 300:
+            start = t1
+    return dt.datetime.fromtimestamp(start - 300, JST) if start else None
+
+
+def make(day, src=None, out=None, send=False, style=None):
+    import styles
+    style = style or comic.CFG.get("reel_style", "teamlab")
+    look = styles.STYLES.get(style, styles.TeamLab).look
+    global ACCENT
+    h = look["track_color"].lstrip("#")
+    ACCENT = np.array([int(h[i:i + 2], 16) for i in (0, 2, 4)])
+    out = out or os.path.join(HERE, "out", f"{day}-reel.mp4" if style == comic.CFG.get("reel_style", "teamlab") else f"{day}-reel-{style}.mp4")
+    if not src:
+        import dawarich_video
+        src = dawarich_video.export(day, os.path.join(HERE, "cache", f"route-{day}{'' if style == 'teamlab' else '-' + style}.mp4"),
+                                    start=ground_start(day), look=dict(look))
+    ms = moments(day)
+    ym = (int(day[:4]), int(day[5:7]))
+    day_no = (dt.date.fromisoformat(day) - dt.date.fromisoformat(comic.CFG["trip_start"])).days + 1
+    print(f"{len(ms)} moments:", ", ".join(f"{dt.datetime.fromtimestamp(m['ts'], JST):%H:%M} {m['pin']}" for m in ms))
+    # some looks hide the clock/marker (white roads under the digits): read them from the standard export of the
+    # same day, which Dawarich animates identically frame for frame
+    refdata = None
+    st_cls = styles.STYLES.get(style, styles.TeamLab)
+    clock_src = src
+    if st_cls.needs_ref:
+        import dawarich_video
+        clock_src = os.path.join(HERE, "cache", f"route-{day}.mp4")
+        if not os.path.exists(clock_src):
+            dawarich_video.export(day, clock_src, start=ground_start(day), look=dict(styles.TeamLab.look))
+        own = ACCENT
+        h2 = styles.TeamLab.look["track_color"].lstrip("#")
+        ACCENT = np.array([int(h2[i:i + 2], 16) for i in (0, 2, 4)])
+        refdata = [(progress(a_), header_time(a_, ym), marker(a_)) for a_ in frames(clock_src)]
+        proj = projection(clock_src, ym, day)
+        ACCENT = own
+    else:
+        proj = projection(src, ym, day)
+    pins = []
+    # intro facts
+    script = {}
+    try:
+        script = json.load(open(os.path.join(HERE, "out", f"{day}.json")))
+    except (OSError, ValueError):
+        pass
+    lls = [m["ll"] for m in ms if m["ll"]]
+    city = city_of(lls[len(lls) // 2]) if lls else ""
+    temps = [p["weather"]["temp"] for p in script.get("panels", []) if p.get("weather")]
+    conds = [p["weather"]["cond"] for p in script.get("panels", []) if p.get("weather")]
+    weather = (f"{min(temps)}–{max(temps)}°C · {max(set(conds), key=conds.count)}" if temps else "")
+    st = styles.get(style, day, day_no, {"city": city, "title": script.get("title", "")})
+    global CARD
+    CARD = getattr(st, "card", "polaroid")
+    print("style:", st.name)
+
+    tmp = out + ".video.mp4"
+    enc = subprocess.Popen([FF, "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W}x{H}",
+                            "-r", str(FPS), "-i", "-", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "20",
+                            "-maxrate", "2400k", "-bufsize", "4800k", "-preset", "slow", tmp], stdin=subprocess.PIPE)  # < 15 MB (ntfy limit)
+    count = [0]
+
+    def put(im):
+        enc.stdin.write(np.asarray(im.convert("RGB")).tobytes())
+        count[0] += 1
+
+    cards, j, last, linger, now, summary_k, started, route_seen, last_route = [], 0, None, 0, 0.0, 0, False, False, None
+    audio_events = []
+    shape = None
+    petals = st.fx() or Petals()
+    PTS = {"food": 100, "photo": 50, "clip": 250}
+    from collections import deque
+    hist = deque(maxlen=18)
+    for fi, a in enumerate(frames(src)):
+        rd = refdata[fi] if refdata and fi < len(refdata) else None
+        if not started:
+            for fr in intro(scrub(a, (14, 26, 560, 124)), day, day_no, city, script.get("title", ""), weather, st):
+                put(fr)
+            started = True
+        f = rd[0] if rd else progress(a)
+        is_summary = f is None and route_seen
+        clean = scrub(a, (1080 - 1060, 1832, 1060, 1885)) if is_summary else scrub(a, (14, 26, 560, 124))
+        base = brand(Image.fromarray(clean).convert("RGBA"), summary=is_summary)
+        if f is None:
+            base = st.grade(base, summary=True)
+        if f is None and route_seen and j < len(ms):
+            now = ms[-1]["ts"]  # the animation's clock stopped early (no points late in the day): show what's left
+            base, a_summary = last_route, base
+        else:
+            a_summary = None
+        if f is not None and a_summary is None:
+            base = st.grade(base)
+            petals.follow(rd[2] if rd else marker(a))
+        if f is not None or not route_seen or a_summary is not None:
+            if f is not None:
+                route_seen = True
+                hist.append(base)
+                last_route = hist[0]  # ~0.6 s back: clear of the cross-fade into the summary card
+            t = (rd[1] if rd else header_time(a, ym)) if a_summary is None else None
+            if t and t >= now:
+                now = t  # the clock only moves forward; misread frames keep the last time
+            while j < len(ms) and ms[j]["ts"] <= now + 59:  # pause on each moment the clock has reached
+                m = ms[j]
+                if m["kind"] == "clip":
+                    for c in cards:  # photos make way for the video
+                        if c.exiting is None:
+                            c.exiting = count[0]
+                    cc = ClipCard(m, count[0])
+                    audio_events.append({"at": (count[0] + cc.enter) / FPS, "path": m["clip"]["path"],
+                                         "start": m["clip"]["start"], "dur": cc.n / FPS})
+                    for k in range(cc.length + 10):
+                        if k == cc.length:
+                            cc.exiting = count[0]
+                        fr = base.copy()
+                        fr.alpha_composite(pin_layer(pins, count[0], st.pin_icons)); petals.draw(fr); st.hud(fr, {"now": now, "events": len(pins)})
+                        for c in cards:
+                            fr = c.draw(fr, count[0])
+                        put(cc.draw(fr, count[0]))
+                    cards = []
+                    if proj and m["ll"]:
+                        x, y = proj(*m["ll"])
+                        if 30 < x < W - 30 and 130 < y < 1680:
+                            pins.append({"xy": (x, y), "name": m["pin"], "icon": "🎥", "at": count[0]})
+                            petals.emit(x, y, n=45, burst=True, **({"points": PTS["clip"]} if st.name == "arcade" else {}))
+                    j += 1
+                    linger = 60
+                    continue
+                for c in cards:
+                    if c.retired is None:
+                        c.retired = count[0]
+                cards = [c for c in cards if c.exiting is None][-1:] + [Card(m, j, count[0])]
+                if proj and m["ll"]:
+                    x, y = proj(*m["ll"])
+                    if 30 < x < W - 30 and 130 < y < 1680:
+                        pins.append({"xy": (x, y), "name": m["pin"], "icon": "🍜" if m["kind"] == "food" else "📸",
+                                     "at": count[0]})
+                        petals.emit(x, y, n=45, burst=True, **({"points": PTS[m["kind"]]} if st.name == "arcade" else {}))
+                for k in range(int(HOLD * FPS)):
+                    fr = base.copy()
+                    fr.alpha_composite(pin_layer(pins, count[0], st.pin_icons)); petals.draw(fr); st.hud(fr, {"now": now, "events": len(pins)})
+                    for c in cards:
+                        fr = c.draw(fr, count[0])
+                    put(fr)
+                j += 1
+                linger = 0
+            fr = base.copy()
+            fr.alpha_composite(pin_layer(pins, count[0], st.pin_icons)); petals.draw(fr); st.hud(fr, {"now": now, "events": len(pins)})
+            linger += 1
+            if linger == 50:
+                for c in cards:
+                    c.exiting = count[0]
+            for c in cards:
+                fr = c.draw(fr, count[0])
+            put(fr)
+            if a_summary is not None:
+                if shape is None:
+                    shape = route_shape(a_summary, day) or ""
+                fr = st.outro(tally(a_summary, ms, summary_k, st.text), summary_k, {"ms": ms, "shape": shape})
+                summary_k += 1
+                put(fr)
+        else:
+            if shape is None:
+                shape = route_shape(base, day) or ""
+            fr = st.outro(tally(base, ms, summary_k, st.text), summary_k, {"ms": ms, "shape": shape})  # + tally
+            summary_k += 1
+            put(fr)
+        last = fr
+    # closing: hold the summary card a moment, then fade out (the comic is its own 07:00 notification)
+    if last is not None:
+        black = Image.new("RGBA", (W, H), (0, 0, 0, 255))
+        for k in range(int(2.2 * FPS)):
+            fade = smooth((k - 0.8 * FPS) / (1.4 * FPS))
+            put(Image.blend(last.convert("RGBA"), black, fade) if fade > 0 else last)
+    enc.stdin.close()
+    enc.wait()
+    secs = count[0] / FPS
+    # music
+    import music
+    track = st.music() or music.pick(day)
+    if track:
+        inputs = ["-i", tmp, "-stream_loop", "-1", "-i", track]  # loops if the reel outlasts the track
+        # music eases down around each clip (0.7 s ramps) instead of switching; clips fade in/out softly
+        ramps = [f"clip(min((t-{e['at'] - 0.9:.2f})/0.7,({e['at'] + e['dur'] + 0.9:.2f}-t)/0.7),0,1)" for e in audio_events]
+        duck = ramps[0] if ramps else "0"
+        for r_ in ramps[1:]:
+            duck = f"max({duck},{r_})"
+        chains = [f"[1:a]atrim=0:{secs:.2f},loudnorm=I=-16:TP=-1.5:LRA=11,aresample=48000,"
+                  f"volume='1-0.68*({duck})':eval=frame,"
+                  f"afade=t=in:d=1,afade=t=out:st={max(0, secs - 2.5):.2f}:d=2.5[m]"]
+        mix = ["[m]"]
+        for i, e in enumerate(audio_events):  # each real clip's own sound, where it plays
+            inputs += ["-i", e["path"]]
+            ms_ = int(e["at"] * 1000)
+            chains.append(f"[{i + 2}:a]atrim={e['start']:.2f}:{e['start'] + e['dur']:.2f},asetpts=PTS-STARTPTS,"
+                          f"loudnorm=I=-19:TP=-2,aresample=48000,highpass=f=90,"
+                          f"afade=t=in:d=0.6,afade=t=out:st={max(0, e['dur'] - 0.7):.2f}:d=0.7,"
+                          f"adelay={ms_}|{ms_}[c{i}]")
+            mix.append(f"[c{i}]")
+        chains.append("".join(mix) + f"amix=inputs={len(mix)}:normalize=0:duration=first,alimiter=limit=0.95[a]")
+        subprocess.run([FF, "-loglevel", "error", "-y", *inputs, "-filter_complex", ";".join(chains),
+                        "-map", "0:v", "-map", "[a]", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-ar", "48000",
+                        "-shortest", "-movflags", "+faststart", out], check=True)
+        os.remove(tmp)
+    else:
+        os.replace(tmp, out)
+    print(f"saved {out} ({secs:.1f}s, music: {os.path.basename(track) if track else 'none'})")
+    if send:
+        comic.ntfy_put(out, f"🎬 Day {day_no} reel" + (f": {city}" if city else ""),
+                       script.get("title", "Your day on the map"), tags="movie_camera",
+                       at=str(int(comic.deliver_at()) + 900) if comic.deliver_at() else None)  # 07:15, after comic + photos
+    return out
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser()
+    ap.add_argument("cmd", choices=["make"])
+    ap.add_argument("day")
+    ap.add_argument("video", nargs="?")
+    ap.add_argument("--out")
+    ap.add_argument("--send", action="store_true")
+    ap.add_argument("--style")
+    a = ap.parse_args()
+    make(a.day, a.video, a.out, a.send, a.style)

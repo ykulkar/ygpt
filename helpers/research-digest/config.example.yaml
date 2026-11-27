@@ -1,0 +1,42 @@
+profile: Describe who the digest is for; the model ranks and explains items against
+  this.
+arxiv_categories:
+- cs.CL
+- cs.AI
+- cs.LG
+- cs.HC
+arxiv_keywords:
+- evaluation
+- benchmark
+- red teaming
+- red-teaming
+- LLM-as-a-judge
+- LLM judge
+- human evaluation
+- hallucination
+- model behavior
+- sycophancy
+- alignment
+- agent evaluation
+- reward model
+- annotation
+- contamination
+- preference
+- safety evaluation
+- calibration
+- user study
+arxiv_max: 300
+lookback_days: 3
+feeds:
+  OpenAI: https://openai.com/news/rss.xml
+  Google DeepMind: https://deepmind.google/blog/rss.xml
+  Hugging Face: https://huggingface.co/blog/feed.xml
+  Alignment Forum: https://www.alignmentforum.org/feed.xml
+  Lilian Weng: https://lilianweng.github.io/index.xml
+pages:
+  Anthropic: https://www.anthropic.com/news
+model: qwen3.5:27b
+think: false
+top_papers: 5
+top_posts: 3
+min_score: 6

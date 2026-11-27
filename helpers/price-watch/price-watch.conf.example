@@ -1,0 +1,3 @@
+# copy to ~/.config/price-watch.conf
+NTFY_TOPIC=your-private-topic
+# BESTBUY_API_KEY=optional, free from developer.bestbuy.com

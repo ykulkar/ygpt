@@ -1,0 +1,7 @@
+Active,Date,Time (JST),Type,Title,Place / address,Alert note
+TRUE,2026-04-01,,hotel,Hotel (Apr 1-3),"Example Hotel, Taito-ku, Tokyo",
+TRUE,2026-04-01,09:00,event,Senso-ji,"Senso-ji, Asakusa, Tokyo",Go early before the crowds
+TRUE,2026-04-01,17:00,closes,Museum last entry,"Example Museum, Ueno, Tokyo",Last entry 16:30
+TRUE,2026-04-02,10:00,event,Nozomi 123 departs Tokyo 10:00,Tokyo Station,Fuji ~10:40-10:50 seat E
+TRUE,2026-04-02,,tip,Fushimi Inari,"Fushimi Inari Taisha, Kyoto",Walk up past the first gates
+TRUE,2026-04-02,20:00,reminder,Ship suitcase to next hotel,,Front desk takki-bin

@@ -1,0 +1,10 @@
+[Unit]
+Description=Check MacBook Air deals 3 times a day
+
+[Timer]
+OnCalendar=*-*-* 07,13,19:00
+Persistent=true
+RandomizedDelaySec=15min
+
+[Install]
+WantedBy=timers.target

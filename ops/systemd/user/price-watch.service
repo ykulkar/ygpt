@@ -1,0 +1,7 @@
+[Unit]
+Description=yGPT price watcher (M4 MacBook Air 24GB/1TB)
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 %h/.local/bin/price-watch.py

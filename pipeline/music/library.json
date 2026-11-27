@@ -1,0 +1,34 @@
+{
+ "track01.wav": {
+  "prompt": "gentle Japanese koto melody over a soft lo-fi hip hop beat, warm vinyl crackle, relaxed travel vlog, pentatonic, 85 bpm",
+  "seconds": 49.9
+ },
+ "track02.wav": {
+  "prompt": "uplifting Japanese shamisen and taiko with bright acoustic guitar, cheerful travel montage, festival mood, 110 bpm",
+  "seconds": 49.9
+ },
+ "track03.wav": {
+  "prompt": "calm shakuhachi flute and koto, peaceful zen garden ambience, light chimes, cinematic, slow and airy",
+  "seconds": 49.9
+ },
+ "track04.wav": {
+  "prompt": "Japanese city pop, groovy bass, electric piano, 80s Tokyo night drive, upbeat and nostalgic, 105 bpm",
+  "seconds": 49.9
+ },
+ "track05.wav": {
+  "prompt": "playful Japanese anime slice-of-life background music, piano and glockenspiel, light strings, happy and bouncy, 120 bpm",
+  "seconds": 49.9
+ },
+ "track06.wav": {
+  "prompt": "lo-fi chillhop with koto plucks and soft rhodes piano, rainy Kyoto cafe, mellow drums, 80 bpm",
+  "seconds": 49.9
+ },
+ "track07.wav": {
+  "prompt": "cinematic Japanese orchestral travel theme, koto, strings and soft taiko, hopeful and sweeping",
+  "seconds": 49.9
+ },
+ "track08.wav": {
+  "prompt": "acoustic Japanese folk, shamisen and nylon guitar, warm countryside train journey, gentle rhythm, 95 bpm",
+  "seconds": 49.9
+ }
+}

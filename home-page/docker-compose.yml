@@ -1,0 +1,13 @@
+services:
+  pophome:
+    build: .
+    container_name: pop_os_home
+    network_mode: host   # listens on 127.0.0.1:3030 only; exposed via tailscale serve
+    volumes:
+      - /home/ygpt/pophome:/hostroot:ro   # same disk as /, only used for disk-usage %
+      - /home/ygpt/.local/state:/hoststate:ro   # health-monitor history (dir, survives log rotation)
+      - /home/ygpt/day-comic/out:/comics:ro   # trip map + comics (read-only)
+      - /etc/localtime:/etc/localtime:ro
+    environment:
+      TZ: America/Los_Angeles
+    restart: unless-stopped

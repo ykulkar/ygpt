@@ -1,0 +1,10 @@
+services:
+  foodmap:
+    build: .
+    container_name: japan_food_map
+    # host network so it can reach Ollama and Dawarich on 127.0.0.1; uvicorn listens on 127.0.0.1:3020 only
+    network_mode: host
+    env_file: .env
+    volumes:
+      - ./data:/data
+    restart: unless-stopped

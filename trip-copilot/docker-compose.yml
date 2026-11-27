@@ -1,0 +1,28 @@
+name: trip-copilot
+services:
+  ntfy:
+    image: binwiederhier/ntfy:latest
+    container_name: trip-ntfy
+    command: serve
+    restart: unless-stopped
+    ports: ["127.0.0.1:2586:80"]
+    volumes:
+      - ./ntfy/server.yml:/etc/ntfy/server.yml:ro
+      - ntfy-cache:/var/cache/ntfy
+  copilot:
+    build: ./app
+    container_name: trip-copilot
+    restart: unless-stopped
+    network_mode: host          # reaches ntfy + Dawarich on 127.0.0.1; listens on 127.0.0.1:8790 only
+    depends_on: [ntfy]
+    environment:
+      SHEET_ID: YOUR-SHEET-ID
+      SHEET_TAB: Copilot
+      NTFY_TOPIC: trip-YOUR-TOPIC
+      PUBLIC_BASE: https://ygpt.example.ts.net:8445
+      TZ: Asia/Tokyo
+    volumes:
+      - ./data:/data
+      - ./secrets:/secrets:ro
+volumes:
+  ntfy-cache:

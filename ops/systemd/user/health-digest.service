@@ -1,0 +1,6 @@
+[Unit]
+Description=yGPT morning health digest
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/health-digest.sh

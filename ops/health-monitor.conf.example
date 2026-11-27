@@ -1,0 +1,2 @@
+# copy to ~/.config/health-monitor.conf
+NTFY_TOPIC=your-private-topic

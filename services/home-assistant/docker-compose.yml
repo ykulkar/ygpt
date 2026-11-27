@@ -1,0 +1,11 @@
+# Equivalent of how this runs on yGPT (host networking, restart always). Its own config is not included:
+# it holds device names, client lists or password hashes. First run creates a fresh one.
+services:
+  homeassistant:
+    image: ghcr.io/home-assistant/home-assistant:stable
+    container_name: homeassistant
+    network_mode: host
+    restart: unless-stopped
+    volumes:
+      - ./config:/config
+      - /run/dbus:/run/dbus:ro

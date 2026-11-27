@@ -1,0 +1,9 @@
+[Unit]
+Description=yGPT party light show
+
+[Service]
+ExecStart=/usr/bin/python3 %h/.local/bin/ygpt-party.py
+# when the show stops, hand the lights back to the health monitor
+ExecStopPost=/bin/sh -c 'rm -f %h/.local/state/health-monitor-rgb; sleep 2; systemctl --user start health-monitor.service'
+Restart=on-failure
+RestartSec=5

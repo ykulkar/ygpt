@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#c0392b">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Food Map">
+<link rel="manifest" href="/manifest.json">
+<link rel="apple-touch-icon" href="/icon-192.png">
+<link rel="stylesheet" href="/leaflet.css">
+<title>Japan Food Map</title>
+<style>
+:root{--red:#c0392b;--bg:#faf7f2;--card:#fff;--ink:#222;--mute:#777}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;font:15px/1.4 -apple-system,system-ui,"Hiragino Sans","Noto Sans JP",sans-serif;background:var(--bg);color:var(--ink)}
+header{position:fixed;top:0;left:0;right:0;z-index:1000;background:var(--red);color:#fff;padding:calc(env(safe-area-inset-top) + 8px) 12px 0}
+header h1{margin:0 0 6px;font-size:17px;display:flex;justify-content:space-between;align-items:center}
+header h1 small{font-weight:400;opacity:.85;font-size:13px}
+nav{display:flex}nav button{flex:1;background:none;border:0;color:#fff;opacity:.7;padding:8px 0;font-size:14px;border-bottom:3px solid transparent}
+nav button.on{opacity:1;border-color:#fff;font-weight:600}
+#filters{display:flex;gap:6px;overflow-x:auto;padding:8px 10px;background:#fff;border-bottom:1px solid #eee;position:fixed;left:0;right:0;z-index:999}
+#filters select{flex:0 0 auto;font-size:14px;padding:6px;border-radius:8px;border:1px solid #ddd;background:#fff;max-width:40vw}
+main{position:absolute;left:0;right:0;bottom:0;overflow:auto}
+#map{position:absolute;inset:0}
+.view{display:none}.view.on{display:block}
+.pin{width:46px;height:46px;border-radius:50%;border:3px solid #fff;box-shadow:0 2px 6px #0006;background:#ddd center/cover}
+.pin.r{border-color:var(--red)}
+.fab{position:fixed;right:18px;bottom:calc(env(safe-area-inset-bottom) + 18px);z-index:1001;width:66px;height:66px;border-radius:50%;border:0;background:var(--red);color:#fff;font-size:38px;box-shadow:0 4px 14px #0005}
+.day h2{margin:16px 12px 6px;font-size:16px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px;padding:0 10px}
+.card{background:var(--card);border-radius:12px;overflow:hidden;box-shadow:0 1px 4px #0001}
+.card img{width:100%;aspect-ratio:1;object-fit:cover;display:block}
+.card div{padding:6px 8px;font-size:13px}.card b{display:block;font-size:14px}
+.mute{color:var(--mute)}.stars{color:#e6a700}
+.sheet{position:fixed;inset:0;z-index:2000;background:#0007;display:none;align-items:flex-end}
+.sheet.on{display:flex}
+.sheet>div{background:#fff;width:100%;max-height:92vh;overflow:auto;border-radius:16px 16px 0 0;padding:14px 14px calc(env(safe-area-inset-bottom) + 14px)}
+.sheet img{width:100%;border-radius:10px;max-height:45vh;object-fit:cover}
+label{display:block;font-size:12px;color:var(--mute);margin-top:8px}
+input,textarea,select.f{width:100%;font-size:16px;padding:8px;border:1px solid #ddd;border-radius:8px;font-family:inherit}
+.rate{display:flex;gap:4px}.rate button{flex:1;font-size:26px;background:none;border:0;color:#ccc;padding:4px}.rate button.on{color:#e6a700}
+.btn{display:block;width:100%;padding:12px;margin-top:10px;font-size:16px;border:0;border-radius:10px;background:var(--red);color:#fff}
+.btn.g{background:#eee;color:#333}
+.stat{display:grid;grid-template-columns:1fr 1fr;gap:8px;padding:10px}
+.stat .card{padding:12px}.stat .n{font-size:28px;font-weight:700;color:var(--red)}
+.bar{display:flex;align-items:center;gap:8px;margin:4px 12px}.bar span{flex:0 0 38%;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bar i{display:block;height:14px;background:var(--red);border-radius:4px}
+#login{position:fixed;inset:0;z-index:3000;background:var(--bg);display:none;padding:20vh 24px}
+#toast{position:fixed;left:50%;transform:translateX(-50%);bottom:100px;background:#222;color:#fff;padding:10px 16px;border-radius:20px;z-index:4000;display:none;font-size:14px}
+.pending{display:inline-block;width:10px;height:10px;border-radius:50%;background:#e6a700;animation:p 1s infinite alternate}
+@keyframes p{to{opacity:.2}}
+</style>
+</head>
+<body>
+<header>
+  <h1>🍜 Japan Food Map <small id="who"></small></h1>
+  <nav><button data-v="map" class="on">Map</button><button data-v="timeline">Timeline</button><button data-v="stats">Stats</button></nav>
+</header>
+<div id="filters">
+  <select id="fDay"><option value="">All days</option></select>
+  <select id="fCity"><option value="">All cities</option></select>
+  <select id="fCat"><option value="">All types</option></select>
+  <select id="fUser"><option value="">Everyone</option></select>
+</div>
+<main id="main">
+  <div id="vmap" class="view on"><div id="map"></div></div>
+  <div id="vtimeline" class="view"></div>
+  <div id="vstats" class="view"></div>
+</main>
+<button class="fab" id="add" aria-label="Add dish">+</button>
+<input type="file" id="file" accept="image/*" hidden>
+
+<div class="sheet" id="sheet"><div id="sheetBody"></div></div>
+
+<div id="login">
+  <h2>🍜 Japan Food Map</h2>
+  <form id="lf"><label>Name</label><input name="username" autocomplete="username" autocapitalize="none" required>
+  <label>Password</label><input name="password" type="password" autocomplete="current-password" required>
+  <button class="btn">Sign in</button><p id="lerr" style="color:var(--red)"></p></form>
+</div>
+<div id="toast"></div>
+
+<script src="/leaflet.js"></script>
+<script>
+const $=s=>document.querySelector(s), esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+let me=null, CATS=[], dishes=[], view="map", geo=null, map, layer, poll;
+const toast=(t,ms=2500)=>{const e=$("#toast");e.textContent=t;e.style.display="block";clearTimeout(e._t);e._t=setTimeout(()=>e.style.display="none",ms)};
+const stars=n=>n?"★".repeat(n)+"☆".repeat(5-n):"";
+const fmtDay=d=>new Date(d+"T12:00:00+09:00").toLocaleDateString("en-GB",{weekday:"short",day:"numeric",month:"short",timeZone:"Asia/Tokyo"});
+const fmtTime=t=>new Date(t).toLocaleTimeString("en-GB",{hour:"2-digit",minute:"2-digit",timeZone:"Asia/Tokyo"});
+const cap=s=>s?s[0].toUpperCase()+s.slice(1):"";
+
+function layout(){const h=$("header").offsetHeight;$("#filters").style.top=h+"px";$("#main").style.top=(h+$("#filters").offsetHeight)+"px";map&&map.invalidateSize()}
+addEventListener("resize",layout);
+
+async function api(u,o={}){const r=await fetch(u,o);if(r.status==401){showLogin();throw new Error("signin")}if(!r.ok)throw new Error((await r.json().catch(()=>({}))).detail||r.status);return r.json()}
+
+function showLogin(){$("#login").style.display="block"}
+$("#lf").onsubmit=async e=>{e.preventDefault();try{const r=await fetch("/api/login",{method:"POST",body:new FormData(e.target)});if(!r.ok)throw 0;$("#login").style.display="none";init()}catch{$("#lerr").textContent="Wrong name or password"}};
+
+// keep a fresh location ready so adding is one tap
+function watchGeo(){if(!navigator.geolocation)return;navigator.geolocation.watchPosition(p=>geo={lat:p.coords.latitude,lon:p.coords.longitude,acc:p.coords.accuracy,t:Date.now()},()=>{}, {enableHighAccuracy:true,maximumAge:60000,timeout:20000})}
+
+$("#add").onclick=()=>$("#file").click();
+$("#file").onchange=async e=>{
+  const f=e.target.files[0]; e.target.value=""; if(!f)return;
+  const fd=new FormData(); fd.append("photo",f); fd.append("last_modified",f.lastModified||"");
+  if(geo&&Date.now()-geo.t<10*60000){fd.append("lat",geo.lat);fd.append("lon",geo.lon);fd.append("acc",geo.acc)}
+  toast("Uploading…",60000);
+  try{const {id}=await api("/api/dishes",{method:"POST",body:fd});toast("Added! Identifying the dish…");await load();openDish(id,true)}
+  catch(err){if(err.message!="signin")toast("Upload failed: "+err.message+" — try again",5000)}
+};
+
+function filtered(){const d=$("#fDay").value,c=$("#fCity").value,k=$("#fCat").value,u=$("#fUser").value;
+  return dishes.filter(x=>(!d||x.day==d)&&(!c||(x.city||"Unknown")==c)&&(!k||x.category==k)&&(!u||x.user==u))}
+function fillSel(id,vals,label,fmt=v=>v){const s=$(id),cur=s.value;s.innerHTML=`<option value="">${label}</option>`+vals.map(v=>`<option value="${esc(v)}">${esc(fmt(v))}</option>`).join("");s.value=vals.includes(cur)?cur:""}
+document.querySelectorAll("#filters select").forEach(s=>s.onchange=render);
+
+async function load(){
+  dishes=await api("/api/dishes");
+  const uniq=k=>[...new Set(dishes.map(x=>x[k]||"Unknown"))].sort();
+  fillSel("#fDay",[...new Set(dishes.map(x=>x.day))].sort(),"All days",fmtDay);
+  fillSel("#fCity",uniq("city"),"All cities");
+  fillSel("#fCat",[...new Set(dishes.map(x=>x.category).filter(Boolean))].sort(),"All types",cap);
+  fillSel("#fUser",uniq("user"),"Everyone",cap);
+  render();
+  clearTimeout(poll); if(dishes.some(x=>x.status=="pending"))poll=setTimeout(load,4000);
+}
+
+function render(){
+  const list=filtered();
+  if(view=="map"){
+    layer.clearLayers();const pts=[];
+    list.filter(x=>x.lat!=null).forEach(x=>{
+      const m=L.marker([x.lat,x.lon],{icon:L.divIcon({className:"",html:`<div class="pin ${x.rating>=4?"r":""}" style="background-image:url(/media/thumbs/${x.thumb})"></div>`,iconSize:[46,46],iconAnchor:[23,23]})}).addTo(layer);
+      m.on("click",()=>openDish(x.id));pts.push([x.lat,x.lon])});
+    if(pts.length)map.fitBounds(pts,{padding:[40,40],maxZoom:15});
+  }
+  if(view=="timeline"){
+    const days={};list.forEach(x=>(days[x.day]=days[x.day]||[]).push(x));
+    $("#vtimeline").innerHTML=Object.keys(days).sort().reverse().map(d=>`<section class="day"><h2>${fmtDay(d)} <span class="mute">· ${days[d].length} dish${days[d].length>1?"es":""}</span></h2><div class="grid">`+
+      days[d].map(x=>`<div class="card" onclick="openDish('${x.id}')"><img loading="lazy" src="/media/thumbs/${x.thumb}"><div><b>${x.status=="pending"?'<span class="pending"></span> Identifying…':esc(x.name_en||"?")}</b>${esc(x.name_ja||"")}<br><span class="mute">${fmtTime(x.taken_at)} · ${esc(x.city||"")}</span> <span class="stars">${stars(x.rating)}</span></div></div>`).join("")+"</div></section>").join("")
+      || `<p style="padding:20px" class="mute">No dishes yet — tap <b>+</b> when your food arrives!</p>`;
+  }
+  if(view=="stats")renderStats();
+}
+
+async function renderStats(){
+  const s=await api("/api/stats"),bars=(rows,f=v=>v)=>{const m=Math.max(1,...rows.map(r=>r[1]));return rows.map(([k,n])=>`<div class="bar"><span>${esc(f(k))}</span><i style="width:${n/m*50}%"></i>${n}</div>`).join("")};
+  $("#vstats").innerHTML=`<div class="stat">
+    <div class="card"><div class="n">${s.total}</div>dishes eaten</div>
+    <div class="card"><div class="n">${s.ramen}</div>bowls of ramen 🍜</div>
+    <div class="card" ${s.best?`onclick="openDish('${s.best.id}')"`:""}><b>Best rated</b>${s.best?`${esc(s.best.name_en)}<br><span class="stars">${stars(s.best.rating)}</span><br><span class="mute">${esc(s.best.restaurant||s.best.city||"")}</span>`:'<span class="mute">Rate a dish!</span>'}</div>
+    <div class="card"><b>Most food-filled day</b>${s.top_day?`${fmtDay(s.top_day[0])}<br><span class="n">${s.top_day[1]}</span> dishes`:"—"}</div></div>
+    <h3 style="margin:10px 12px">By city</h3>${bars(s.cities)}
+    <h3 style="margin:14px 12px 6px">By type</h3>${bars(s.categories,cap)}
+    <h3 style="margin:14px 12px 6px">Who added</h3>${bars(s.users,cap)}
+    <div style="padding:16px 12px 110px"><a class="btn" style="text-align:center;text-decoration:none" href="/api/export.zip">⬇ Download everything (photos + JSON/CSV)</a>
+    <button class="btn g" onclick="fetch('/api/logout',{method:'POST'}).then(()=>location.reload())">Sign out</button></div>`;
+}
+
+function openDish(id,justAdded){
+  const x=dishes.find(d=>d.id==id); if(!x)return;
+  const opts=CATS.map(c=>`<option ${c==x.category?"selected":""}>${c}</option>`).join("");
+  $("#sheetBody").innerHTML=`<img src="/media/photos/${x.photo}" onerror="this.src='/media/thumbs/${x.thumb}'">
+    ${x.status=="pending"?'<p><span class="pending"></span> Identifying the dish and place… you can rate it now.</p>':""}
+    ${x.status=="error"?`<p style="color:var(--red)">Couldn't finish: ${esc(x.error)} <button onclick="retry('${x.id}')">Retry</button></p>`:""}
+    <label>Rating</label><div class="rate" id="rate">${[1,2,3,4,5].map(n=>`<button data-n="${n}" class="${x.rating>=n?"on":""}">★</button>`).join("")}</div>
+    <label>Note</label><textarea id="e_note" rows="2" placeholder="Optional">${esc(x.note)}</textarea>
+    <label>Dish (English)</label><input id="e_name_en" value="${esc(x.name_en)}">
+    <label>Dish (Japanese)</label><input id="e_name_ja" value="${esc(x.name_ja)}">
+    <label>Type</label><select class="f" id="e_category">${opts}</select>
+    <label>Description</label><input id="e_description" value="${esc(x.description)}">
+    <label>Restaurant</label><input id="e_restaurant" value="${esc(x.restaurant)}">
+    <label>Neighbourhood</label><input id="e_neighbourhood" value="${esc(x.neighbourhood)}">
+    <label>City</label><input id="e_city" value="${esc(x.city)}">
+    <p class="mute">Added by ${esc(cap(x.user))} · ${fmtDay(x.day)} ${fmtTime(x.taken_at)} · location: ${x.lat!=null?`${x.loc_source} (${x.lat.toFixed(4)}, ${x.lon.toFixed(4)})`:"unknown"}</p>
+    ${x.lat==null?`<button class="btn g" onclick="useHere('${x.id}')">📍 Set location to where I am now</button>`:""}
+    <button class="btn" id="save">Save</button><button class="btn g" onclick="closeSheet()">Close</button>
+    <button class="btn g" style="color:var(--red)" onclick="del('${x.id}')">Delete dish</button>`;
+  let rating=x.rating;
+  $("#rate").onclick=e=>{const n=+e.target.dataset.n;if(!n)return;rating=n;[...$("#rate").children].forEach((b,i)=>b.classList.toggle("on",i<n))};
+  $("#save").onclick=async()=>{const body={rating:rating||""};
+    if(x.status!="pending")["name_en","name_ja","category","description","restaurant","neighbourhood","city"].forEach(k=>body[k]=$("#e_"+k).value);
+    body.note=$("#e_note").value;
+    await api("/api/dishes/"+id,{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});closeSheet();toast("Saved");load()};
+  $("#sheet").classList.add("on");
+}
+function closeSheet(){$("#sheet").classList.remove("on")}
+$("#sheet").onclick=e=>{if(e.target.id=="sheet")closeSheet()};
+async function retry(id){await api(`/api/dishes/${id}/retry`,{method:"POST"});closeSheet();load()}
+async function del(id){if(!confirm("Delete this dish?"))return;await api("/api/dishes/"+id,{method:"DELETE"});closeSheet();load()}
+async function useHere(id){if(!geo)return toast("Location not available — allow location for this site");await api("/api/dishes/"+id,{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({lat:geo.lat,lon:geo.lon})});closeSheet();load()}
+
+document.querySelectorAll("nav button").forEach(b=>b.onclick=()=>{view=b.dataset.v;document.querySelectorAll("nav button").forEach(x=>x.classList.toggle("on",x==b));
+  document.querySelectorAll(".view").forEach(v=>v.classList.toggle("on",v.id=="v"+view));layout();render()});
+
+async function init(){
+  const r=await fetch("/api/me").then(r=>r.json()); CATS=r.categories;
+  if(!r.user)return showLogin(); me=r.user; $("#who").textContent=cap(me);
+  if(!map){map=L.map("map",{zoomControl:false}).setView([36.2,138.25],5);
+    L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png",{maxZoom:19,attribution:"© OpenStreetMap"}).addTo(map);layer=L.layerGroup().addTo(map)}
+  layout(); watchGeo(); load();
+}
+if("serviceWorker" in navigator)navigator.serviceWorker.register("/sw.js");
+init();
+</script>
+</body>
+</html>

@@ -1,0 +1,77 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#101418"><link rel="manifest" href="/manifest.json">
+<meta name="apple-mobile-web-app-capable" content="yes"><title>pop-os</title>
+<style>
+body{margin:0;min-height:100vh;background:radial-gradient(circle at 20% 0,#1d2a38,#101418 60%);color:#e8edf2;font:15px/1.4 system-ui,-apple-system,sans-serif;padding:calc(env(safe-area-inset-top) + 28px) 18px 30px}
+h1{margin:0;font-size:30px;letter-spacing:-.5px}#sub{color:#8a97a5;margin:4px 0 24px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:14px;max-width:1000px}
+a{display:flex;gap:14px;align-items:center;padding:16px;border-radius:16px;background:#ffffff0d;border:1px solid #ffffff14;color:inherit;text-decoration:none;transition:.15s}
+a:hover{background:#ffffff1a;transform:translateY(-2px)}
+.i{font-size:34px}.n{font-weight:600;font-size:16px}.d{color:#8a97a5;font-size:13px}
+.s{margin-left:auto;width:11px;height:11px;border-radius:50%;background:#555;flex:0 0 auto}
+.s.up{background:#2ecc71;box-shadow:0 0 8px #2ecc71}.s.down{background:#e74c3c;box-shadow:0 0 8px #e74c3c}
+
+h2{font-size:18px;margin:34px 0 12px}
+.hgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px;max-width:1000px}
+.t{padding:14px;border-radius:14px;background:#1a1a19;border:1px solid #ffffff14}
+.t .l{color:#c3c2b7;font-size:13px}.t .v{font-size:26px;font-weight:650;color:#f0efec;margin:2px 0}
+.t .st{font-size:12px;color:#c3c2b7;display:flex;align-items:center;gap:5px}
+.dot{width:9px;height:9px;border-radius:50%}
+.good .dot{background:#0ca30c}.warning .dot{background:#fab219}.critical .dot{background:#d03b3b}.unknown .dot{background:#666}
+#ov{display:inline-flex;align-items:center;gap:6px;font-size:14px;font-weight:500;margin-left:10px;vertical-align:middle}
+.chart{max-width:1000px;background:#1a1a19;border:1px solid #ffffff14;border-radius:14px;padding:14px 14px 6px;margin-top:12px;position:relative}
+.chart .hd{display:flex;justify-content:space-between;color:#c3c2b7;font-size:13px;flex-wrap:wrap;gap:6px}
+.lg{display:flex;gap:14px}.lg span{display:flex;align-items:center;gap:6px}.lg i{width:14px;height:2px;border-radius:1px}
+svg{width:100%;height:200px;display:block;touch-action:none}
+.tip{position:absolute;pointer-events:none;background:#2a2a28;border:1px solid #ffffff22;border-radius:8px;padding:6px 9px;font-size:12px;color:#f0efec;display:none;white-space:nowrap}
+details{max-width:1000px;margin-top:8px;color:#c3c2b7;font-size:13px}table{border-collapse:collapse;margin-top:6px}td,th{padding:2px 10px 2px 0;text-align:left}
+</style></head><body>
+<h1>pop-os</h1><div id="sub">Loading…</div><div class="grid" id="g"></div>
+<h2>Machine health<span id="ov"></span></h2>
+<div class="hgrid" id="hg"></div>
+<div class="chart"><div class="hd"><span>Temperature, last 24 h (°C)</span><span class="lg"><span><i style="background:#3987e5"></i>CPU</span><span><i style="background:#d95926"></i>GPU</span></span></div>
+<svg id="ch"></svg><div class="tip" id="tip"></div></div>
+<details><summary>Show as table</summary><table id="tb"></table></details>
+<script>
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+async function load(){try{const a=await (await fetch("/api/status")).json();
+ g.innerHTML=a.map(x=>`<a href="${esc(x.url)}"><span class="i">${x.icon}</span><span><div class="n">${esc(x.name)}</div><div class="d">${esc(x.desc)}</div></span><span class="s ${x.up?"up":"down"}" title="${x.up?"running":"down"}"></span></a>`).join("");
+ const n=a.filter(x=>x.up).length;sub.textContent=`${n} of ${a.length} apps running · ${new Date().toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"})}`}catch{sub.textContent="Can't reach status"}}
+load();setInterval(load,30000);
+
+const SL={good:"✓ OK",warning:"▲ Warm",critical:"✕ Problem",unknown:"? No data"};
+function tile(l,v,st,extra=""){return `<div class="t ${st}"><div class="l">${l}</div><div class="v">${v}</div><div class="st"><span class="dot"></span>${SL[st]||""}${extra}</div></div>`}
+async function health(){try{const h=await (await fetch("/api/health")).json();
+ const f=(x)=>x.value==null?"—":Math.round(x.value)+(x.unit.startsWith("°")?"°C":"%");
+ ov.className=h.overall;ov.innerHTML=`<span class="dot"></span>${{good:"All good",warning:"Running warm",critical:"Needs attention",unknown:""}[h.overall]}`;
+ hg.innerHTML=tile("CPU temp",f(h.cpu),h.cpu.status)+tile("GPU temp",f(h.gpu),h.gpu.status,h.gpu_age_min!=null?` · ${h.gpu_age_min}m ago`:"")
+  +tile("SSD temp",f(h.ssd),h.ssd.status)+tile("Memory free",f(h.mem),h.mem.status)+tile("Disk used",f(h.disk),h.disk.status)
+  +tile("GPU busy",h.gpu_util==null?"—":Math.round(h.gpu_util)+"%","unknown").replace('? No data','RTX 3090')
+  +tile("Load (1 min)",h.load[0].toFixed(2),h.load[0]>h.cores?"warning":"good",` · ${h.cores} threads`)
+  +tile("Uptime",h.uptime_h>=48?Math.round(h.uptime_h/24)+" days":h.uptime_h+" h","good").replace("✓ OK","since boot");
+ chart(h.history)}catch(e){ov.textContent="(health unavailable)"}}
+function chart(d){const W=ch.clientWidth||600,H=200,P={l:30,r:8,t:8,b:20};ch.setAttribute("viewBox",`0 0 ${W} ${H}`);
+ if(!d.length){ch.innerHTML="";return}
+ const t=d.map(r=>new Date(r.t).getTime()),t0=t[0],t1=t[t.length-1]||t0+1,vals=d.flatMap(r=>[r.cpu,r.gpu]).filter(v=>v!=null);
+ const lo=Math.floor(Math.min(30,...vals)/10)*10,hi=Math.ceil(Math.max(70,...vals)/10)*10;
+ const X=v=>P.l+(v-t0)/(t1-t0||1)*(W-P.l-P.r),Y=v=>P.t+(hi-v)/(hi-lo)*(H-P.t-P.b);
+ const path=k=>d.map((r,i)=>r[k]==null?"":`${i&&d[i-1][k]!=null?"L":"M"}${X(t[i]).toFixed(1)},${Y(r[k]).toFixed(1)}`).join("");
+ let g="";for(let v=lo;v<=hi;v+=10)g+=`<line x1="${P.l}" x2="${W-P.r}" y1="${Y(v)}" y2="${Y(v)}" stroke="#ffffff12"/><text x="${P.l-6}" y="${Y(v)+4}" fill="#8a8a85" font-size="11" text-anchor="end">${v}</text>`;
+ for(let k=0;k<=4;k++){const tv=t0+(t1-t0)*k/4;g+=`<text x="${X(tv)}" y="${H-4}" fill="#8a8a85" font-size="11" text-anchor="${k==0?"start":k==4?"end":"middle"}">${new Date(tv).toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"})}</text>`}
+ g+=`<line x1="${P.l}" x2="${W-P.r}" y1="${Y(85)}" y2="${Y(85)}" stroke="#d03b3b" stroke-dasharray="4 4" opacity=".7"/><text x="${W-P.r}" y="${Y(85)-4}" fill="#c3c2b7" font-size="11" text-anchor="end">85° alert</text>`;
+ g+=`<path d="${path("cpu")}" fill="none" stroke="#3987e5" stroke-width="2" stroke-linejoin="round"/><path d="${path("gpu")}" fill="none" stroke="#d95926" stroke-width="2" stroke-linejoin="round"/>`;
+ g+=`<line id="xh" y1="${P.t}" y2="${H-P.b}" stroke="#ffffff55" style="display:none"/><circle id="dc" r="4" fill="#3987e5" stroke="#1a1a19" stroke-width="2" style="display:none"/><circle id="dg" r="4" fill="#d95926" stroke="#1a1a19" stroke-width="2" style="display:none"/>`;
+ g+=`<rect x="${P.l}" y="0" width="${W-P.l-P.r}" height="${H}" fill="transparent" id="hit"/>`;ch.innerHTML=g;
+ const hit=ch.querySelector("#hit"),xh=ch.querySelector("#xh"),dc=ch.querySelector("#dc"),dg=ch.querySelector("#dg");
+ const mv=e=>{const b=ch.getBoundingClientRect(),x=(e.touches?e.touches[0].clientX:e.clientX)-b.left,tx=t0+(x*W/b.width-P.l)/(W-P.l-P.r)*(t1-t0);
+  let i=0;t.forEach((v,j)=>{if(Math.abs(v-tx)<Math.abs(t[i]-tx))i=j});const r=d[i],px=X(t[i]);
+  xh.setAttribute("x1",px);xh.setAttribute("x2",px);xh.style.display="";
+  [[dc,r.cpu],[dg,r.gpu]].forEach(([c,v])=>{if(v==null)return c.style.display="none";c.setAttribute("cx",px);c.setAttribute("cy",Y(v));c.style.display=""});
+  tip.innerHTML=`${new Date(t[i]).toLocaleString([],{weekday:"short",hour:"2-digit",minute:"2-digit"})}<br>CPU ${r.cpu??"—"}°C · GPU ${r.gpu??"—"}°C`;
+  tip.style.display="block";const tl=px*b.width/W+14;tip.style.left=Math.min(tl,b.width-tip.offsetWidth)+"px";tip.style.top="40px"};
+ const out=()=>{tip.style.display="none";[xh,dc,dg].forEach(e=>e.style.display="none")};
+ hit.addEventListener("pointermove",mv);hit.addEventListener("touchmove",mv,{passive:true});hit.addEventListener("pointerleave",out);
+ tb.innerHTML="<tr><th>Time</th><th>CPU °C</th><th>GPU °C</th></tr>"+d.filter((_,i)=>i%10==0).map(r=>`<tr><td>${new Date(r.t).toLocaleString([],{weekday:"short",hour:"2-digit",minute:"2-digit"})}</td><td>${r.cpu??"—"}</td><td>${r.gpu??"—"}</td></tr>`).join("")}
+health();setInterval(health,30000);addEventListener("resize",()=>health());
+</script></body></html>

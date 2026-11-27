@@ -1,0 +1,14 @@
+[Unit]
+Description=yGPT: keep unauthenticated local services (OpenRGB 6742, Matter server 5580) off every network incl. Tailscale (raw table, checked before ts-input/ufw)
+After=network-pre.target
+Before=network.target docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+Environment="PORTS=6742 5580"
+ExecStart=/bin/sh -c 'for p in $PORTS; do for t in iptables ip6tables; do $t -t raw -C PREROUTING -p tcp --dport $p ! -i lo -j DROP 2>/dev/null || $t -t raw -I PREROUTING -p tcp --dport $p ! -i lo -j DROP; done; done'
+ExecStop=/bin/sh -c 'for p in $PORTS; do for t in iptables ip6tables; do $t -t raw -D PREROUTING -p tcp --dport $p ! -i lo -j DROP 2>/dev/null; done; done'
+
+[Install]
+WantedBy=multi-user.target

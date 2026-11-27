@@ -1,0 +1,10 @@
+[Unit]
+OnFailure=day-comic-failed.service
+Description=Day Comic: draw yesterday's trip comic and send it to the phone
+[Service]
+Type=oneshot
+WorkingDirectory=%h/day-comic
+Environment=HF_HOME=%h/day-comic/cache HF_HUB_OFFLINE=1
+ExecStart=%h/day-comic/.venv/bin/python comic.py nightly
+TimeoutStartSec=4h
+Nice=10

@@ -1,0 +1,9 @@
+[Unit]
+Description=yGPT AI-evals research digest
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/research-digest
+ExecStart=/usr/bin/python3 %h/research-digest/digest.py
+TimeoutStartSec=1h

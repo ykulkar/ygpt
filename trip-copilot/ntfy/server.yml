@@ -1,0 +1,15 @@
+base-url: "https://ygpt.example.ts.net:8445"
+upstream-base-url: "https://ntfy.sh"
+listen-http: ":80"
+behind-proxy: true
+cache-file: "/var/cache/ntfy/cache.db"
+cache-duration: "48h"
+enable-signup: false
+enable-login: false
+attachment-cache-dir: "/var/cache/ntfy/attachments"
+attachment-file-size-limit: "25M"
+attachment-total-size-limit: "2G"
+attachment-expiry-duration: "14d"
+# daily comic/photo/reel videos are kept 14 days: allow room for them (defaults are 100M stored / 500M a day)
+visitor-attachment-total-size-limit: "1G"
+visitor-attachment-daily-bandwidth-limit: "3G"

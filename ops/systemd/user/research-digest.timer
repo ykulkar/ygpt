@@ -1,0 +1,9 @@
+[Unit]
+Description=Research digest every morning at 6:45
+
+[Timer]
+OnCalendar=*-*-* 06:45
+Persistent=true
+
+[Install]
+WantedBy=timers.target

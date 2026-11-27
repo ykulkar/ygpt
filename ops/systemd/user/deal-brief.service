@@ -1,0 +1,9 @@
+[Unit]
+Description=yGPT daily electronics deal brief
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/deal-brief
+ExecStart=/usr/bin/python3 %h/deal-brief/deals.py
+TimeoutStartSec=1h

@@ -1,0 +1,60 @@
+# Evaluations & benchmarks
+
+Every model in yGPT was chosen by measurement on our own data, and most outputs are checked automatically before they
+reach a phone.
+
+## 1. Local LLMs for photo understanding and writing (8 models)
+Harness: [`bench/llm/`](../bench/llm/). Same inputs for every model: Japan test photos, our own photos, dish photos,
+food yes/no, and story-writing tasks with strict JSON and length rules.
+
+| Model | Japan photos % | Our photos % | Dish names % | Food y/n | Passport-number leaks | Broken JSON | s/photo |
+|---|---|---|---|---|---|---|---|
+| **Qwen 3.6 35B-A3B (IQ4_NL)** | **97** | **100** | 95 | 35/35 | **0** | **0** | 3.3 |
+| muse-glimmer | 92 | 100 | 95 | 35/35 | **1** | 38 | 11 |
+| Gemma 4 26B-A4B | 89 | 95 | 100 | 35/35 | 0 | 0 | 1.9 |
+| Gemma 4 31B | 79 | 100 | 100 | 35/35 | 0 | 0 | 2.4 |
+| Qwen 3.8 27B (Q5) | 92 | 97 | 85 | 35/35 | 0 | 0 | 6.5 |
+| Qwen 3.5 27B | 89 | 97 | 85 | 35/35 | 0 | 0 | 6.1 |
+| Qwen 3.8 27B | 84 | 100 | 85 | 35/35 | 0 | 0 | 5.8 |
+| Tess 4.5 27B | 89 | 97 | 80 | 35/35 | 0 | 0 | 5.7 |
+
+Decision: consolidate all local vision and fallback writing on **Qwen 3.6**. One model read a passport number off a
+photo into its notes, so the photo prompt now forbids copying ID numbers, and that model was dropped.
+Earlier general comparison (quality, refusals of harmless asks, speed): [`bench/model-compare/`](../bench/model-compare/).
+
+## 2. Image model bake-off for the comic
+Same 6 panel briefs, each panel checked by Claude against the brief (people, outfits, glasses, faces, text).
+
+| Model | Passed Claude check | s/panel |
+|---|---|---|
+| **FLUX.2-dev 32B (4-bit)** | **6/6** | 98 |
+| Z-Image Turbo 6B | 4/6 | 7 |
+| Animagine XL 4.0 | 1/6 | 5.5 |
+| Qwen-Image | failed to load | – |
+
+Decision: FLUX.2 for quality (it runs at 3 AM, so 98 s/panel is fine), Z-Image as automatic fallback.
+A likeness **LoRA** was trained for Z-Image ([`bench/lora/`](../bench/lora/)); it only helped the weaker model and hurt
+FLUX.2 when used as a reference, so it is **off** — a deliberate "stop investing" call.
+
+## 3. LLM-as-judge with redraw loops (comic)
+[`pipeline/distill.py`](../pipeline/distill.py) `claude_qa`: Claude receives only the drawn panel plus a structured
+expectation (count of people, each person's outfit and glasses, nothing covering faces) and returns `ok` + problems.
+Failing panels are redrawn (up to 3 rounds); the best candidate is kept, with an embedding likeness score as tie-breaker.
+Calibration changes after review: it was too strict about small text on signs and receipts (relaxed), and too lenient
+about extra people in the foreground (made explicit in the brief).
+
+## 4. Clip quality gate (reel)
+[`pipeline/clips.py`](../pipeline/clips.py): CLIP similarity to *"a beautiful travel video moment"* minus *"an accidental
+blurry phone shot, upside-down reflection, floor, pocket"*. On Day 2 the accidental clip scored **−0.12** and the three
+good clips **+0.03 to +0.08**; threshold −0.02.
+
+## 5. Photo selection (quality × variety)
+[`pipeline/highlights.py`](../pipeline/highlights.py): local model scores 1–10 → keep ≥ 6, non-food → greedy pick
+maximising `0.6 × score − 0.4 × max-similarity` (CLIP), near-duplicates (cos > 0.93) rejected, must-keep subjects boosted.
+See the Mt. Fuji incident in [incidents.md](incidents.md) for why "every photo, not a sample" matters.
+
+## 6. Alert precision
+- **Train disruptions:** 18-case table of must-alert / must-suppress cases across 8 trip days, plus a dry-run replay of
+  the real false alert. All pass.
+- **Machine health:** 3 days of 2-minute samples showed 26 hot spells, 20 of them under 4 minutes; alerts now require
+  persistence (3 checks), use 5 °C hysteresis, and relax during intentional GPU work.

@@ -1,0 +1,12 @@
+# Equivalent of how this runs on yGPT (host networking, restart always). Its own config is not included:
+# it holds device names, client lists or password hashes. First run creates a fresh one.
+services:
+  jellyfin:
+    image: jellyfin/jellyfin:latest
+    container_name: jellyfin
+    network_mode: host
+    restart: unless-stopped
+    volumes:
+      - ./config:/config
+      - ./cache:/cache
+      - /path/to/media:/media:ro

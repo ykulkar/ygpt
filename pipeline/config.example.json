@@ -1,0 +1,29 @@
+{
+ "copilot_url": "YOUR-COPILOT_URL",
+ "copilot_token": "YOUR-COPILOT_TOKEN",
+ "dawarich_url": "YOUR-DAWARICH_URL",
+ "dawarich_key": "YOUR-DAWARICH_KEY",
+ "ntfy_url": "YOUR-NTFY_URL",
+ "ntfy_topic": "YOUR-NTFY_TOPIC",
+ "llm": "hf.co/unsloth/Qwen3.6-35B-A3B-GGUF:UD-IQ4_NL",
+ "trip_start": "2026-04-01",
+ "trip_end": "2026-04-13",
+ "immich_url": "YOUR-IMMICH_URL",
+ "immich_key": "YOUR-IMMICH_KEY",
+ "vision_llm": "hf.co/unsloth/Qwen3.6-35B-A3B-GGUF:UD-IQ4_NL",
+ "story_writer": "claude",
+ "immich_album_key": "YOUR-IMMICH_ALBUM_KEY",
+ "lora": {
+  "enabled": false,
+  "path": "/home/ygpt/day-comic/lora/out/pytorch_lora_weights.safetensors",
+  "scale": 0.5,
+  "tokens": {
+   "Yogesh": "ykm man",
+   "Partner": "tnv woman"
+  },
+  "keep_words": true
+ },
+ "trip_style": "anime",
+ "image_model": "flux2",
+ "reel_style": "ink"
+}

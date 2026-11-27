@@ -1,0 +1,22 @@
+# Daily electronics deal brief. Edit freely; takes effect on the next run.
+
+# Categories to watch: name -> words that identify it in a deal title
+categories:
+  GPU: [rtx, radeon, geforce, graphics card, " gpu"]
+  RAM: [ddr4, ddr5, " ram ", memory kit]
+  SSD: [nvme, " ssd", m.2]
+  Monitor: [monitor, oled, ultrawide]
+  Headphones: [headphones, earbuds, airpods, wh-1000, quietcomfort, bose, sony wf]
+  Laptop: [laptop, macbook, chromebook, notebook]
+  TV: [" tv", television, qled]
+  Smart home: [smart plug, kasa, tapo, smart bulb, security camera, robot vacuum]
+
+# A deal is "substantial" if it's at least this % off, or the AI flags an all-time / historic low
+min_discount_pct: 20
+max_price: 2500          # ignore anything pricier than this
+min_price: 40            # skips cheap no-name items with inflated "list prices"
+top_n: 8                 # deals per daily notification
+model: qwen3.5:9b
+
+# Extra Slickdeals keyword searches (one per line)
+slickdeals_search: [monitor, ssd, rtx, ddr5, headphones, oled, laptop]
