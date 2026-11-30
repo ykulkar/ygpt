@@ -93,3 +93,24 @@ pass **and** manual diff review finds nothing wrong.
 - Hidden tests and both AI reviewers approved an invented config entry; only reading the diff caught it.
 - On small tasks a Claude planner/reviewer costs more than Claude doing the task (≈19k tokens of fixed overhead per
   call); a cheap reviewer is what makes delegation pay.
+
+## 9. Queue-escape nudge, replayed against real location history
+Built after a 2-hour wait at a ramen shop. Before trusting it, I had it replayed against the trip's own GPS history.
+
+**Replay 1 — would it have caught the real case? No.** The phone sent no location for 2.5 hours while we stood
+still (trackers save battery when stationary). The rule required a fresh point, so silence read as "unknown".
+Fix: silence after arriving beside a restaurant *is* the signal; count from arrival.
+
+**Replay 2 — 25 mealtime stops of 25+ minutes over 6 days.** It still missed the real case (a map-server failure
+during the alternatives lookup was treated as "no alternatives", silently) and fired at 6 stops that were mostly
+false alarms: chain restaurants that were merely nearest in busy streets, and an airport.
+Fixes: skip brand-tagged chains and airports; on a failed lookup, retry at the next check; never cache a failed
+lookup as "nothing here"; try three public map servers twice.
+
+**Replay 3 —** the real case now fires **26 minutes into the wait** (~1 h 45 min before we got in), with three
+same-cuisine alternatives 2–3 minutes away. In the stops checked before the public map servers stalled, 2 nudges
+were still likely false alarms (we were simply eating).
+
+**Limit, stated plainly:** from location alone, queuing and eating look identical (25–90 minutes beside a
+restaurant). The message says "Already eating? Ignore this". The next signal to add: a food photo from that spot
+since arrival means we're eating, so stay quiet.

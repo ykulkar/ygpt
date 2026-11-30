@@ -22,6 +22,8 @@ status feeds, and pushes alerts to our phones through a self-hosted ntfy server.
 - Official JMA earthquake / tsunami / weather warnings
 - **Train-disruption alerts only for lines we actually ride that day** (built per day from the itinerary, hotel and
   current city); everything else is logged as `disruption_suppressed`. Dry-run replay: `copilot.py trains YYYY-MM-DD`
+- **Queue escape:** at mealtimes, if we've stood beside a restaurant for 25+ minutes, it suggests nearby places with
+  the same food and walking times (see the replay evaluation in [docs/evals.md](docs/evals.md))
 - Quiet hours, a daily cap, snooze/done buttons and an event log for every decision
 
 ### 🎬 A daily reel of yesterday — the main deliverable ([`pipeline/reel.py`](pipeline/reel.py), [`styles.py`](pipeline/styles.py))

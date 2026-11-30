@@ -509,10 +509,15 @@ class Live:
             return self.route_cache[key]
         q = "[out:json][timeout:25];(" + "".join(
             f'nwr(around:{radius},{ll[0]},{ll[1]}){f};' for f in filters) + f");out center {limit * 3};"
-        out = []
-        for url in ("https://overpass-api.de/api/interpreter", "https://overpass.private.coffee/api/interpreter"):
+        out, ok = [], False
+        urls = ("https://overpass-api.de/api/interpreter", "https://overpass.kumi.systems/api/interpreter",
+                "https://overpass.private.coffee/api/interpreter")
+        for attempt, url in enumerate(urls * 2):  # public servers get overloaded: try all three, twice
+            if attempt == len(urls):
+                time.sleep(8)
             try:
                 els = requests.post(url, data={"data": q}, headers={"User-Agent": UA}, timeout=40).json()["elements"]
+                ok = True
                 for e in els:
                     t = e.get("tags", {})
                     c = e.get("center") or e
@@ -524,7 +529,8 @@ class Live:
             except Exception as e:
                 log.warning("overpass %s: %s", url, e)
         out = sorted(out, key=lambda x: x["m"])[:limit]
-        self.route_cache[key] = out
+        if ok:  # never cache a failed lookup as "nothing here"
+            self.route_cache[key] = out
         return out
 
     def jma(self, kind, code=None):
@@ -801,6 +807,7 @@ class Engine:
         self.safety(now, here, todays)
         self.fuji(now, day, todays, here)
         self.eat_nearby(now, day, todays, here)
+        self.queue_escape(now, day, todays, here, loc if here else None)
         self.checkout(now, day, todays, here)
 
     def watchdog(self, now, day, loc):
@@ -940,6 +947,69 @@ class Engine:
                           f"{h['tags'].get('cuisine', '').split(';')[0].replace('_', ' ')} · {h['m']} m away. {line}{more}",
                           prio=2, subject=f"eat:{day}")
             return
+
+    def queue_escape(self, now, day, todays, here, loc):
+        """Long queue? At mealtime, if we've stood ~still beside a restaurant for 25+ min (not at the hotel or a planned
+        stop), suggest nearby places - same kind of food if we can tell - with walking times. Once per spot."""
+        if not here or not loc:
+            return
+        ts = loc["ts"]
+        d = getattr(self, "dwell", None)
+        if not d or hav_km(d["ll"], here) > 0.08:  # moved: start a new dwell here
+            self.dwell = {"ll": here, "since": ts}
+            return
+        t = now.time()
+        if not (dt.time(11, 0) <= t < dt.time(14, 30) or dt.time(17, 0) <= t < dt.time(21, 0)):
+            return
+        # Phones stop reporting while standing still (battery saving), so silence after arriving IS the signal:
+        # count from arrival to now, as long as the last point is here and within 3 hours.
+        if now.timestamp() - ts > 3 * 3600 or now.timestamp() - d["since"] < 25 * 60:
+            return
+        key = f"qesc:{day}:{round(d['ll'][0], 3)},{round(d['ll'][1], 3)}"
+        if self.store.was_sent(key) or not self.due("qesc", 300, now):
+            return
+        h = self.hotel_for(day)
+        if h and self.ll(h) and hav_km(here, self.ll(h)) < 0.2:
+            return  # at the hotel
+        for r in todays:  # a planned stop (tea ceremony, a booked dinner) isn't a queue
+            if self.ll(r) and hav_km(here, self.ll(r)) < 0.15:
+                return
+        try:
+            at = self.ctx.overpass(here, 45, ['["amenity"~"restaurant|fast_food"]'], 3)
+        except Exception:
+            return
+        if not at:
+            return  # not beside a restaurant (or the lookup failed: the next check tries again)
+        q = at[0]
+        if q["tags"].get("brand") or q["tags"].get("brand:wikidata"):
+            return  # chains (KFC, Ootoya...): long queues are rare there, and in busy streets they're often just nearest
+        try:
+            if self.ctx.overpass(here, 400, ['["aeroway"~"terminal|aerodrome"]'], 1):
+                return  # at an airport
+        except Exception:
+            pass
+        parts = [x.strip() for x in (q["tags"].get("cuisine") or "").split(";") if x.strip()]
+        generic = {"noodle", "japanese", "asian", "regional", "fast_food"}
+        cuisine = next((x for x in parts if x not in generic), parts[0] if parts else "")  # "ramen", not "noodle"
+        filt = [f'["amenity"~"restaurant|fast_food"]["cuisine"~"{cuisine}"]'] if cuisine else []
+        alts = []
+        try:
+            if filt:
+                alts = [x for x in self.ctx.overpass(here, 600, filt, 8) if x["name"] != q["name"] and x["m"] > 60]
+            if len(alts) < 3:
+                more = self.ctx.overpass(here, 450, ['["amenity"~"restaurant|fast_food"]["cuisine"]'], 12)
+                alts += [x for x in more if x["name"] != q["name"] and x["m"] > 60 and x not in alts]
+        except Exception:
+            return
+        if not alts:
+            return
+        mins = int((now.timestamp() - d["since"]) / 60)
+        lines = "".join(f"\n• {x['name']} — {(x['tags'].get('cuisine') or 'food').split(';')[0].replace('_', ' ')}, "
+                        f"{max(1, round(x['m'] / 80))} min walk" for x in alts[:3])
+        self.emit(now, key, "queue", f"⏳ Waiting {mins} min at {q['name']}?",
+                  f"If you're still in line, these are close by{(' (also ' + cuisine.replace('_', ' ') + ')') if cuisine and filt else ''}:"
+                  f"{lines}\nTip: ask \"Dono kurai machimasu ka?\" (how long is the wait?). Already eating? Ignore this.",
+                  prio=2, subject=key)
 
     def checkout(self, now, day, todays, here):
         prev = (now.date() - dt.timedelta(days=1)).isoformat()
