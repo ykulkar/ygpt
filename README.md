@@ -26,8 +26,14 @@ status feeds, and pushes alerts to our phones through a self-hosted ntfy server.
   the same food and walking times (see the replay evaluation in [docs/evals.md](docs/evals.md))
 - Quiet hours, a daily cap, snooze/done buttons and an event log for every decision
 
-### 🎬 A daily reel of yesterday — the main deliverable ([`pipeline/reel.py`](pipeline/reel.py), [`styles.py`](pipeline/styles.py))
+### 🎬 Two reels of yesterday, every morning: a full one and a ~40 s Instagram cut — the main deliverable ([`pipeline/reel.py`](pipeline/reel.py), [`styles.py`](pipeline/styles.py))
 Built at 03:00 JST, delivered 07:15 JST.
+- **Opens from space** ([`earthzoom.py`](pipeline/earthzoom.py)): a 3D globe (MapLibre in a headless browser,
+  Sentinel-2 cloudless imagery, real terrain) turns to the country, lingers there with its name, then dives into the
+  day's city with a "📍" marker — so you always know where on Earth you are
+- **Narrated** ([`narration.py`](pipeline/narration.py)): Claude writes short lines tied to the day's moments (facts
+  only from the day's data), a local voice (Kokoro) reads them; each line becomes an on-screen caption in the band
+  Instagram doesn't cover, and the music and clip sound ease down under the voice
 - Exports the day's GPS route animation by driving Dawarich's in-browser Video Studio with a headless Chrome
 - Reads the animation's on-screen clock (glyph templates) so every moment appears at the right minute
 - Polaroids of every dish and the day's best photos pop in with motion, pinned to the map with real landmark names

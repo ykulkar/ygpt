@@ -598,6 +598,49 @@ def word_of_day(stamps, day):
     return None
 
 
+CAPTION_Y = 1255  # middle band: clear of Instagram's top bar and bottom buttons, below the cards
+_CAPS = {}
+
+
+def caption_img(text):
+    """A narration caption: bold white text on a soft dark pill, up to 3 lines."""
+    if text in _CAPS:
+        return _CAPS[text]
+    f = F(44, "Bold")
+    d = ImageDraw.Draw(Image.new("RGB", (1, 1)))
+    words, lines, line = text.split(), [], ""
+    for w_ in words:
+        if d.textlength((line + " " + w_).strip(), font=f) > W - 160:
+            lines.append(line); line = w_
+        else:
+            line = (line + " " + w_).strip()
+    lines.append(line)
+    lines = lines[:3]
+    lh = 58
+    h_ = lh * len(lines) + 36
+    wmax = max(d.textlength(l, font=f) for l in lines) + 60
+    im = Image.new("RGBA", (W, h_ + 20), (0, 0, 0, 0))
+    dd = ImageDraw.Draw(im)
+    dd.rounded_rectangle([(W - wmax) / 2, 10, (W + wmax) / 2, 10 + h_], radius=26, fill=(10, 10, 14, 175))
+    for i, l in enumerate(lines):
+        dd.text((W / 2, 10 + 18 + lh * i + lh / 2), l, font=f, fill="white", anchor="mm")
+    _CAPS[text] = im
+    return im
+
+
+def _shape_early(src, day):
+    """The route-shape punchline, known before rendering so the narration can land it (cached per day)."""
+    path, c = _cache("shapes.json")
+    if day in c:
+        return c[day]
+    try:
+        tmpimg = f"/tmp/shape-{day}.png"
+        subprocess.run([FF, "-loglevel", "error", "-y", "-sseof", "-2", "-i", src, "-frames:v", "1", tmpimg], check=True)
+        return route_shape(Image.open(tmpimg).convert("RGBA"), day) or ""
+    except Exception:
+        return ""
+
+
 CARD = "polaroid"  # "material" for rounded Material cards (set per style in make)
 
 
@@ -1077,14 +1120,19 @@ def ground_start(day):
     return dt.datetime.fromtimestamp(start - 300, JST) if start else None
 
 
-def make(day, src=None, out=None, send=False, style=None):
+def make(day, src=None, out=None, send=False, style=None, variant="full"):
+    """variant "full": the whole day; "insta": a ~40 s cut (short holds, short clips, fewer moments).
+    Both open from space, carry a narrated voice-over with captions, and blend it with music and clip sound."""
     import styles
+    insta = variant == "insta"
+    HOLD_ = 0.9 if insta else HOLD
     style = style or comic.CFG.get("reel_style", "teamlab")
     look = styles.STYLES.get(style, styles.TeamLab).look
     global ACCENT
     h = look["track_color"].lstrip("#")
     ACCENT = np.array([int(h[i:i + 2], 16) for i in (0, 2, 4)])
-    out = out or os.path.join(HERE, "out", f"{day}-reel.mp4" if style == comic.CFG.get("reel_style", "teamlab") else f"{day}-reel-{style}.mp4")
+    out = out or os.path.join(HERE, "out", (f"{day}-reel" if style == comic.CFG.get("reel_style", "teamlab")
+                                            else f"{day}-reel-{style}") + ("-insta" if insta else "") + ".mp4")
     if not src:
         import dawarich_video
         src = dawarich_video.export(day, os.path.join(HERE, "cache", f"route-{day}{'' if style == 'teamlab' else '-' + style}.mp4"),
@@ -1124,6 +1172,23 @@ def make(day, src=None, out=None, send=False, style=None):
     conds = [p["weather"]["cond"] for p in script.get("panels", []) if p.get("weather")]
     weather = (f"{min(temps)}–{max(temps)}°C · {max(set(conds), key=conds.count)}" if temps else "")
     st = styles.get(style, day, day_no, {"city": city, "title": script.get("title", "")})
+    if insta:  # the best few: up to 2 clips, then photos/dishes with place facts first, spread through the day
+        clips_ = [m for m in ms if m["kind"] == "clip"][:2]
+        rest = sorted([m for m in ms if m["kind"] != "clip"], key=lambda m: (not m.get("facts"), m["kind"] == "food"))
+        ms = sorted(clips_ + rest[:max(0, 9 - len(clips_))], key=lambda m: m["ts"])
+    # narration: Claude writes lines anchored to moments; Kokoro voices them (narration.py)
+    voiced = []
+    try:
+        import narration
+        km = comic.stats(comic.trail(day))[0] if comic.trail(day) else ""
+        shp = _shape_early(src, day)
+        lines = narration.script(day, ms, variant, {"day_no": day_no, "city": city, "title": script.get("title", ""),
+                                                    "date": dt.date.fromisoformat(day).strftime("%A %d %B"),
+                                                    "km": km, "shape": shp})
+        voiced = narration.voice(lines)
+        print(f"narration: {len(voiced)} lines, {sum(v['secs'] for v in voiced):.0f} s")
+    except Exception as e:
+        print("narration unavailable:", str(e)[:120])
     global CARD
     CARD = getattr(st, "card", "polaroid")
     print("style:", st.name)
@@ -1134,7 +1199,26 @@ def make(day, src=None, out=None, send=False, style=None):
                             "-maxrate", "2400k", "-bufsize", "4800k", "-preset", "slow", tmp], stdin=subprocess.PIPE)  # < 15 MB (ntfy limit)
     count = [0]
 
+    placed, captions, nstate = [], [], {"free": 0.0, "fired": set()}
+
+    def narrate(anchor):
+        """Start every line tied to this anchor now (or right after the previous line ends)."""
+        if anchor in nstate["fired"]:
+            return
+        nstate["fired"].add(anchor)
+        for v in voiced:
+            if v["anchor"] == anchor:
+                t0 = max(count[0] / FPS + 0.15, nstate["free"] + 0.3)
+                nstate["free"] = t0 + v["secs"]
+                placed.append((t0, v["audio"]))
+                captions.append((t0, t0 + v["secs"], v.get("caption") or v["text"]))
+
     def put(im):
+        t = count[0] / FPS
+        cap = next((c for c in captions if c[0] <= t < c[1] + 0.2), None)
+        if cap:
+            im = im.convert("RGBA")
+            im.alpha_composite(caption_img(cap[2]), (0, nstate.get("cap_y", CAPTION_Y)))
         enc.stdin.write(np.asarray(im.convert("RGB")).tobytes())
         count[0] += 1
 
@@ -1157,7 +1241,27 @@ def make(day, src=None, out=None, send=False, style=None):
     for fi, a in enumerate(frames(src)):
         rd = refdata[fi] if refdata and fi < len(refdata) else None
         if not started:
-            for fr in intro(scrub(a, (14, 26, 560, 124)), day, day_no, city, script.get("title", ""), weather, st):
+            earth = None
+            if comic.CFG.get("earth_intro", True):  # the zoom from space onto where we are (earthzoom.py)
+                try:
+                    ep = os.path.join(HERE, "cache", f"earth-{day}.npz")
+                    if not os.path.exists(ep):
+                        subprocess.run([sys.executable, os.path.join(HERE, "earthzoom.py"), day, "8"], cwd=HERE,
+                                       timeout=1800, check=True)
+                    earth = np.load(ep)["frames"]
+                    if insta:
+                        earth = earth[::2]  # 4 s from space instead of 8
+                    narrate("open")
+                    for e_ in earth:
+                        put(Image.fromarray(e_))
+                except Exception as e:
+                    print("earth intro skipped:", str(e)[:100])
+                    earth = None
+            narrate("open")
+            intro_frames = intro(scrub(a, (14, 26, 560, 124)), day, day_no, city, script.get("title", ""), weather, st)
+            for k_, fr in enumerate(intro_frames):
+                if earth is not None and k_ < 12:  # cross-fade from the landing view into the title card
+                    fr = Image.blend(Image.fromarray(earth[-1]).convert("RGBA"), fr.convert("RGBA"), (k_ + 1) / 12)
                 put(fr)
             started = True
         f = rd[0] if rd else progress(a)
@@ -1188,7 +1292,11 @@ def make(day, src=None, out=None, send=False, style=None):
                     for c in cards:  # photos make way for the video
                         if c.exiting is None:
                             c.exiting = count[0]
+                    narrate(f"m{j}")
                     cc = ClipCard(m, count[0])
+                    if insta:  # short clips in the Insta cut
+                        cc.frames = cc.frames[:int(1.8 * FPS)]
+                        cc.n = len(cc.frames)
                     audio_events.append({"at": (count[0] + cc.enter) / FPS, "path": m["clip"]["path"],
                                          "start": m["clip"]["start"], "dur": cc.n / FPS})
                     for k in range(cc.length + 10):
@@ -1212,6 +1320,7 @@ def make(day, src=None, out=None, send=False, style=None):
                 for c in cards:
                     if c.retired is None:
                         c.retired = count[0]
+                narrate(f"m{j}")
                 cards = [c for c in cards if c.exiting is None][-1:] + [Card(m, j, count[0])]
                 if proj and m["ll"]:
                     x, y = proj(*m["ll"])
@@ -1220,7 +1329,7 @@ def make(day, src=None, out=None, send=False, style=None):
                                      "at": count[0]})
                         add_stamp(m, x, y)
                         petals.emit(x, y, n=45, burst=True, **({"points": PTS[m["kind"]]} if st.name == "arcade" else {}))
-                for k in range(int(HOLD * FPS)):
+                for k in range(int(HOLD_ * FPS)):
                     fr = base.copy()
                     fr.alpha_composite(pin_layer(pins, count[0], st.pin_icons)); draw_stamps(fr, stamps, count[0]); petals.draw(fr); st.hud(fr, {"now": now, "events": len(pins)})
                     for c in cards:
@@ -1240,12 +1349,14 @@ def make(day, src=None, out=None, send=False, style=None):
             if a_summary is not None:
                 if shape is None:
                     shape = route_shape(a_summary, day) or ""
+                narrate("end")
                 fr = st.outro(tally(a_summary, ms, summary_k, st.text), summary_k, {"ms": ms, "shape": shape})
                 summary_k += 1
                 put(fr)
         else:
             if shape is None:
                 shape = route_shape(base, day) or ""
+            narrate("end")
             fr = st.outro(tally(base, ms, summary_k, st.text), summary_k, {"ms": ms, "shape": shape})  # + tally
             summary_k += 1
             put(fr)
@@ -1253,12 +1364,15 @@ def make(day, src=None, out=None, send=False, style=None):
     # closing: hold the summary card a moment, then fade out (the comic is its own 07:00 notification)
     if last is not None and stamps:  # today's page of the stamp book: stamps, oldest place, word of the day
         pg = stamp_page(stamps, day)
+        nstate["cap_y"] = 1600  # the stamp page fills the middle: captions go to its empty bottom
         for k in range(int(0.6 * FPS)):
             put(Image.blend(last.convert("RGBA"), pg, smooth(k / (0.6 * FPS))))
-        for k in range(int(4.5 * FPS)):
+        for k in range(int((2.5 if insta else 4.5) * FPS)):
             put(pg)
         last = pg
     if last is not None:
+        while count[0] / FPS < nstate["free"] - 1.2:  # let the last line finish before the fade
+            put(last)
         black = Image.new("RGBA", (W, H), (0, 0, 0, 255))
         for k in range(int(2.2 * FPS)):
             fade = smooth((k - 0.8 * FPS) / (1.4 * FPS))
@@ -1270,6 +1384,15 @@ def make(day, src=None, out=None, send=False, style=None):
     import music
     daily_track = os.path.join(HERE, "music", f"day-{day}.wav")  # a new soundtrack made for this day (music.daily)
     track = (daily_track if os.path.exists(daily_track) else None) or st.music() or music.pick(day)
+    narr_path = None
+    if placed:
+        import narration
+        narr_path = narration.track(placed, secs, out + ".voice.wav")
+    nramps = [f"clip(min((t-({a0 - 0.5:.2f}))/0.35,({a0 + len(au) / narration.SR + 0.4:.2f}-t)/0.35),0,1)"
+              for a0, au in placed] if placed else []
+    nduck = nramps[0] if nramps else "0"
+    for r_ in nramps[1:]:
+        nduck = f"max({nduck},{r_})"
     if track:
         inputs = ["-i", tmp, "-stream_loop", "-1", "-i", track]  # loops if the reel outlasts the track
         # music eases down around each clip (0.7 s ramps) instead of switching; clips fade in/out softly
@@ -1278,7 +1401,7 @@ def make(day, src=None, out=None, send=False, style=None):
         for r_ in ramps[1:]:
             duck = f"max({duck},{r_})"
         chains = [f"[1:a]atrim=0:{secs:.2f},loudnorm=I=-16:TP=-1.5:LRA=11,aresample=48000,"
-                  f"volume='1-0.68*({duck})':eval=frame,"
+                  f"volume='(1-0.68*({duck}))*(1-0.6*({nduck}))':eval=frame,"
                   f"afade=t=in:d=1,afade=t=out:st={max(0, secs - 2.5):.2f}:d=2.5[m]"]
         mix = ["[m]"]
         for i, e in enumerate(audio_events):  # each real clip's own sound, where it plays
@@ -1287,20 +1410,28 @@ def make(day, src=None, out=None, send=False, style=None):
             chains.append(f"[{i + 2}:a]atrim={e['start']:.2f}:{e['start'] + e['dur']:.2f},asetpts=PTS-STARTPTS,"
                           f"loudnorm=I=-19:TP=-2,aresample=48000,highpass=f=90,"
                           f"afade=t=in:d=0.6,afade=t=out:st={max(0, e['dur'] - 0.7):.2f}:d=0.7,"
-                          f"adelay={ms_}|{ms_}[c{i}]")
+                          f"adelay={ms_}|{ms_},volume='1-0.55*({nduck})':eval=frame[c{i}]")
             mix.append(f"[c{i}]")
+        if narr_path:  # the voice-over, on top
+            inputs += ["-i", narr_path]
+            chains.append(f"[{inputs.count('-i') - 1}:a]aresample=48000,volume=1.7[nv]")
+            mix.append("[nv]")
         chains.append("".join(mix) + f"amix=inputs={len(mix)}:normalize=0:duration=first,alimiter=limit=0.95[a]")
-        subprocess.run([FF, "-loglevel", "error", "-y", *inputs, "-filter_complex", ";".join(chains),
+        r_mix = subprocess.run([FF, "-loglevel", "error", "-y", *inputs, "-filter_complex", ";".join(chains),
                         "-map", "0:v", "-map", "[a]", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-ar", "48000",
-                        "-shortest", "-movflags", "+faststart", out], check=True)
+                        "-shortest", "-movflags", "+faststart", out], capture_output=True, text=True)
+        if r_mix.returncode != 0:
+            raise RuntimeError("audio mix failed: " + r_mix.stderr[-600:])
         os.remove(tmp)
+        if narr_path and os.path.exists(narr_path):
+            os.remove(narr_path)
     else:
         os.replace(tmp, out)
     print(f"saved {out} ({secs:.1f}s, music: {os.path.basename(track) if track else 'none'})")
     if send:
-        comic.ntfy_put(out, f"🎬 Day {day_no} reel" + (f": {city}" if city else ""),
+        comic.ntfy_put(out, f"{'📱 Day ' + str(day_no) + ' Insta reel' if insta else '🎬 Day ' + str(day_no) + ' reel'}" + (f": {city}" if city else ""),
                        script.get("title", "Your day on the map"), tags="movie_camera",
-                       at=str(int(comic.deliver_at()) + 900) if comic.deliver_at() else None)  # 07:15, after comic + photos
+                       at=str(int(comic.deliver_at()) + (960 if insta else 900)) if comic.deliver_at() else None)  # 07:15/07:16
     return out
 
 
@@ -1312,5 +1443,6 @@ if __name__ == "__main__":
     ap.add_argument("--out")
     ap.add_argument("--send", action="store_true")
     ap.add_argument("--style")
+    ap.add_argument("--variant", default="full", choices=["full", "insta"])
     a = ap.parse_args()
-    make(a.day, a.video, a.out, a.send, a.style)
+    make(a.day, a.video, a.out, a.send, a.style, a.variant)
