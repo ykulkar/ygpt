@@ -5,7 +5,7 @@
   comic.py make [YYYY-MM-DD] [--no-send] [--demo]   # default: today (JST)
   comic.py book                                      # all days -> out/japan-comic-book.pdf
 """
-import argparse, datetime as dt, hashlib, io, json, math, os, re, sys, textwrap, time
+import argparse, datetime as dt, hashlib, io, json, math, os, re, subprocess, sys, textwrap, time
 from zoneinfo import ZoneInfo
 
 import requests
@@ -1214,15 +1214,22 @@ def main():
             highlights.run(day, send=True)
         except Exception as e:
             print("highlights failed:", e)
-        try:  # AI living photos for stills without their own motion clip (GPU, a few minutes)
-            import living
-            living.run(day, 3)
-        except Exception as e:
-            print("living photos failed:", e)
+        # Heavy model steps run as separate processes: each starts with all RAM/GPU free (models from the comic and
+        # photo steps stay resident in this process; on trip day 7 that got the job OOM-killed).
+        def step(code, label, timeout):
+            r = subprocess.run([sys.executable, "-c", f"import sys; sys.path.insert(0, {HERE!r}); {code}"],
+                               cwd=HERE, timeout=timeout)
+            if r.returncode != 0:
+                print(f"{label} failed (exit {r.returncode})", flush=True)
+        free_gpu()
+        step(f"import living; living.run({day!r}, 3)", "living photos", 3600)
+        step(f"import music; music.daily({day!r})", "daily music (reel falls back to the style track)", 1800)
         for attempt in (1, 2):  # the day's reel (the main thing): route + dishes + photos + music, delivered 07:15
             try:
-                import reel
-                reel.make(day, send=True)
+                r = subprocess.run([sys.executable, "-c", f"import sys; sys.path.insert(0, {HERE!r}); import reel; "
+                                    f"reel.make({day!r}, send=True)"], cwd=HERE, timeout=3600)
+                if r.returncode != 0:
+                    raise RuntimeError(f"reel process exited {r.returncode}")
                 break
             except Exception as e:
                 import traceback

@@ -1,5 +1,6 @@
 [Unit]
 Description=Tell the phone the morning comic failed
+
 [Service]
 Type=oneshot
-ExecStart=/usr/bin/curl -s -m 20 -X POST http://127.0.0.1:2586 -d '{"topic":"trip-YOUR-TOPIC","priority":4,"title":"⚠️ Today's comic failed","message":"The morning comic job stopped. Ask Claude to rerun it."}'
+ExecStart=%h/.local/bin/day-comic-failed.sh

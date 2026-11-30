@@ -92,17 +92,40 @@ def run(day, n=3, steps=30, frames=49):
     sys.path.insert(0, HERE)
     import comic
     comic.free_gpu()
-    vae = AutoencoderKLWan.from_pretrained(MODEL, subfolder="vae", torch_dtype=torch.float32)
-    pipe = WanImageToVideoPipeline.from_pretrained(MODEL, vae=vae, torch_dtype=torch.bfloat16)
-    pipe.enable_model_cpu_offload()
+    # Two stages, low RAM: (1) text encoder alone on the GPU -> prompt embeddings, then free it;
+    # (2) video model straight onto the GPU without the text encoder. (Loading everything with CPU offload needed
+    # >18 GB of RAM and got the nightly job OOM-killed on trip day 7.)
+    from transformers import AutoTokenizer, UMT5EncoderModel
+    prompts = {key: (f"{what}. Very subtle natural motion, like a living photograph: gentle breeze, soft light shimmer, "
+                     "steam or water moving slightly, leaves swaying. The camera stays still. Realistic, high detail.")
+               for key, _, what in todo}
+    from huggingface_hub import snapshot_download
+    local = snapshot_download(MODEL, local_files_only=True)  # by path: the name lookup fails offline for the tokenizer
+    tok = AutoTokenizer.from_pretrained(os.path.join(local, "tokenizer"))
+    te = UMT5EncoderModel.from_pretrained(MODEL, subfolder="text_encoder", torch_dtype=torch.bfloat16,
+                                          device_map="cuda")  # straight to the GPU, not via RAM
+
+    def embed(text):
+        t = tok([text], padding="max_length", max_length=512, truncation=True, add_special_tokens=True,
+                return_attention_mask=True, return_tensors="pt")
+        with torch.no_grad():
+            e = te(t.input_ids.to("cuda"), t.attention_mask.to("cuda")).last_hidden_state
+        n = int(t.attention_mask.sum())
+        e[:, n:] = 0  # same zero-padding the pipeline applies
+        return e.to(torch.bfloat16)
+    embeds = {k: embed(p) for k, p in prompts.items()}
+    neg = embed(NEG)
+    del te
+    torch.cuda.empty_cache()
+    vae = AutoencoderKLWan.from_pretrained(MODEL, subfolder="vae", torch_dtype=torch.float32, device_map="cuda")
+    pipe = WanImageToVideoPipeline.from_pretrained(MODEL, vae=vae, text_encoder=None, tokenizer=None,
+                                                   torch_dtype=torch.bfloat16, device_map="cuda")
     made = []
     for key, img, what in todo:
         t0 = time.time()
         im = ImageOps.fit(ImageOps.exif_transpose(img).convert("RGB"), (SIZE, SIZE))
-        prompt = (f"{what}. Very subtle natural motion, like a living photograph: gentle breeze, soft light shimmer, "
-                  "steam or water moving slightly, leaves swaying. The camera stays still. Realistic, high detail.")
-        vid = pipe(image=im, prompt=prompt, negative_prompt=NEG, height=SIZE, width=SIZE, num_frames=frames,
-                   num_inference_steps=steps, guidance_scale=5.0,
+        vid = pipe(image=im, prompt_embeds=embeds[key], negative_prompt_embeds=neg, height=SIZE, width=SIZE,
+                   num_frames=frames, num_inference_steps=steps, guidance_scale=5.0,
                    generator=torch.Generator("cpu").manual_seed(7)).frames[0]
         path = os.path.join(OUT, key + ".mp4")
         save_mp4(vid, path)

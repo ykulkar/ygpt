@@ -1,0 +1,14 @@
+[Unit]
+Description=yGPT audio guide (spoken guide when we reach a notable place)
+After=network-online.target
+
+[Service]
+WorkingDirectory=%h/day-comic
+Environment=HF_HOME=%h/day-comic/cache
+Environment=GUIDE_PUBLIC=https://ygpt.example.ts.net:8445/guide
+ExecStart=%h/day-comic/.venv/bin/python guide.py serve
+Restart=on-failure
+RestartSec=30
+
+[Install]
+WantedBy=default.target

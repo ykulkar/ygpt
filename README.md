@@ -34,9 +34,22 @@ Built at 03:00 JST, delivered 07:15 JST.
   audio while the music eases down
 - **Living photos:** the phone's own motion clips, or Wan 2.2 image-to-video on the GPU (only for photos with no faces)
 - Original soundtrack composed locally with MusicGen
+- **Museum labels** on photos from notable places (Japanese name, founding year, designations, a sourced fact), a red
+  **shrine stamp** pressed onto the map at each place, and an ending **stamp-book page**: today's stamps, the oldest
+  place visited, and a **word of the day** that never repeats ([`placefacts.py`](pipeline/placefacts.py))
+- A new soundtrack composed for every day (instrument palette rotates; mood from the city, weather and title)
 - Ends with Claude naming what the day's route looks like — *"today's route looks like a paper airplane"*
 - Six visual styles: ukiyo-e ink (daily), teamLab neon, physics bubble chamber (live speed, ½mv², and your relativistic
   time dilation in picoseconds), 8-bit arcade, constellation, Material
+
+### 🎧 Audio guide, on the fly ([`pipeline/guide.py`](pipeline/guide.py), [`sources.py`](pipeline/sources.py))
+When my location shows we've reached somewhere notable, a 1–2 minute spoken guide arrives on the phone to play in
+earbuds; a "Guide me here" button asks for one anywhere. Place choice in tiers: the main sight within 250 m (Sensō-ji,
+not a side hall) → the most famous sight within 700 m → the district → the town ("welcome to Hakone").
+**Layered sources, not just Wikipedia:** Wikidata for hard facts (founding year, National Treasure / UNESCO status,
+official site), UNESCO's World Heritage text, the place's own website, then English and Japanese Wikipedia.
+Framing rules: legends told as legends, contested history kept brief and neutral, no promotional superlatives, sources
+credited. Claude writes it; Kokoro TTS speaks it, locally.
 
 ### 📖 A comic of every day ([`pipeline/comic.py`](pipeline/comic.py), [`distill.py`](pipeline/distill.py))
 - A local vision model distills each photo and video frame into structured notes (setting, people via Immich face tags,

@@ -309,6 +309,18 @@ def moments(day):
             continue
         keep.append(m)
     name_places(keep)
+    try:  # what each photo/clip place is: Japanese name, founding year, a fact, a word (placefacts.py)
+        import placefacts
+        seen = {}
+        for m in keep:
+            if m["kind"] in ("photo", "clip") and m.get("ll"):
+                k = (round(m["ll"][0], 3), round(m["ll"][1], 3))
+                if k not in seen:
+                    pl = placefacts.place_at(m["ll"])
+                    seen[k] = placefacts.facts(pl) if pl else None
+                m["facts"] = seen[k]
+    except Exception as e:
+        print("place facts unavailable:", str(e)[:100])
     for m in keep:  # living photos: the phone's own motion clip, else an AI-animated one if made (living.py)
         if m["kind"] == "clip":
             continue
@@ -430,6 +442,162 @@ def route_shape(img, day):
     return shape
 
 
+SERIF_JP = "/usr/share/fonts/opentype/noto/NotoSerifCJK-Black.ttc"
+LABELLED = set()  # each place gets its museum label once per reel
+
+
+def seal(text, size=150, seed=0):
+    """A red shrine stamp (goshuin-style seal): the place's kanji in vertical columns, right to left."""
+    chars = [c for c in text if not c.isspace()][:9]
+    per = 3 if len(chars) > 4 else max(1, len(chars))
+    cols = [chars[i:i + per] for i in range(0, len(chars), per)]
+    im = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    d.rounded_rectangle([3, 3, size - 4, size - 4], radius=size // 10, fill=(186, 30, 26, 235))
+    d.rounded_rectangle([10, 10, size - 11, size - 11], radius=size // 14, outline=(250, 236, 226, 255), width=3)
+    fs = int((size - 30) / max(per, len(cols)) * 0.92)
+    f = ImageFont.truetype(SERIF_JP, max(12, fs), index=0)
+    colw = (size - 24) / len(cols)
+    for ci, col in enumerate(cols):
+        x = size - 12 - colw * (ci + 0.5)
+        y0 = size / 2 - (len(col) * fs * 1.02) / 2
+        for ri, ch in enumerate(col):
+            d.text((x, y0 + ri * fs * 1.02 + fs / 2), ch, font=f, fill=(250, 238, 228, 255), anchor="mm")
+    a = np.asarray(im).copy()
+    noise = np.random.default_rng(seed).random(a.shape[:2]) < 0.07  # stamp texture
+    a[noise, 3] = (a[noise, 3] * 0.35).astype(np.uint8)
+    return Image.fromarray(a)
+
+
+def placard(f):
+    """A museum label: Japanese name, English name, founding year, one fact."""
+    if not f or not (f.get("name_ja") or f.get("fact")):
+        return None
+    w = 620
+    lay = Image.new("RGBA", (w, 400), (0, 0, 0, 0))
+    d = ImageDraw.Draw(lay)
+    y = 22
+    if f.get("name_ja"):
+        d.text((26, y), f["name_ja"], font=ImageFont.truetype(SERIF_JP, 38, index=0), fill=(35, 28, 24))
+        y += 52
+    sub = f["title"] + (f"  ·  founded {f['founded']}" if f.get("founded") else "")
+    sub, fs = fit_text(d, sub, 26, w - 52, "Bold")
+    d.text((26, y), sub, font=fs, fill=(150, 38, 30))
+    y += 40
+    if f.get("heritage"):  # official designations (Wikidata)
+        hb, fh = fit_text(d, "  ·  ".join(f["heritage"][:2]), 22, w - 52, "Bold")
+        d.text((26, y), hb, font=fh, fill=(95, 80, 60))
+        y += 32
+    if f.get("fact"):
+        words, line, lines = f["fact"].split(), "", []
+        ff = F(24, "Regular")
+        for wd in words:
+            if d.textlength((line + " " + wd).strip(), font=ff) > w - 52:
+                lines.append(line); line = wd
+            else:
+                line = (line + " " + wd).strip()
+        lines.append(line)
+        for ln in lines[:2]:
+            d.text((26, y), ln, font=ff, fill=(70, 60, 52)); y += 32
+        if f.get("fact_source"):
+            d.text((w - 26, y + 2), f"— {f['fact_source']}", font=F(18, "Regular"), fill=(140, 125, 110), anchor="ra")
+            y += 26
+    h = y + 18
+    tag = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    ImageDraw.Draw(tag).rounded_rectangle([0, 0, w - 1, h - 1], radius=14, fill=(246, 238, 220, 240),
+                                          outline=(150, 38, 30, 200), width=2)
+    tag.alpha_composite(lay.crop((0, 0, w, h)))
+    return tag
+
+
+def draw_label(base, label, x, y, alpha):
+    if label is None or alpha <= 0.01:
+        return
+    l2 = label.copy()
+    l2.putalpha(l2.split()[3].point(lambda v: int(v * min(1.0, alpha))))
+    base.alpha_composite(l2, (int(max(10, min(W - label.width - 10, x))), int(y)))
+
+
+def draw_stamps(fr, stamps, now_i):
+    """Shrine stamps pressed onto the map where each notable place was reached."""
+    for st_ in stamps:
+        age = now_i - st_["at"]
+        if age < 0:
+            continue
+        t = min(1.0, age / 6)
+        sc = 1.8 - 0.8 * out_cubic(t)  # pressed down onto the paper
+        im = st_["img"]
+        im = im.resize((int(im.width * sc), int(im.height * sc)), Image.BICUBIC).rotate(st_["rot"], expand=True,
+                                                                                     resample=Image.BICUBIC)
+        if t < 1:
+            im.putalpha(im.split()[3].point(lambda v: int(v * t)))
+        x, y = st_["xy"]
+        fr.alpha_composite(im, (int(max(0, min(W - im.width, x - im.width / 2))),
+                                int(max(130, min(1650 - im.height, y - im.height / 2)))))
+
+
+def stamp_page(stamps, day):
+    """The day's page of the stamp book: today's stamps, the oldest place, and the word of the day."""
+    page = Image.new("RGBA", (W, H), (240, 231, 210, 255))
+    tex = np.random.default_rng(3).normal(0, 1, (H // 4, W // 4)).astype(np.float32)
+    tex = np.asarray(Image.fromarray(((tex * 6) + 128).clip(0, 255).astype(np.uint8)).resize((W, H), Image.BICUBIC))
+    arr = np.asarray(page).astype(np.float32)
+    arr[..., :3] *= (tex[..., None] / 128.0)
+    paper = Image.fromarray(arr.clip(0, 255).astype(np.uint8))
+    page = Image.new("RGBA", (W, H), (0, 0, 0, 0))  # content drawn on a clear layer, then centred on the paper
+    d = ImageDraw.Draw(page)
+    d.text((W / 2, 200), "今日の御朱印", font=ImageFont.truetype(SERIF_JP, 76, index=0), fill=(35, 28, 24), anchor="mm")
+    d.text((W / 2, 275), "today's stamps", font=F(36, "Regular"), fill=(110, 96, 86), anchor="mm")
+    sts = stamps[:6]
+    per_row = 3 if len(sts) > 4 else max(1, len(sts))
+    sz = 230 if per_row <= 3 else 200
+    for i, st_ in enumerate(sts):
+        r, c = divmod(i, per_row)
+        n_in_row = min(per_row, len(sts) - r * per_row)
+        x = W / 2 + (c - (n_in_row - 1) / 2) * (sz + 70)
+        y = 470 + r * (sz + 120)
+        im = seal(st_["facts"]["name_ja"], sz, seed=i).rotate(st_["rot"], expand=True, resample=Image.BICUBIC)
+        page.alpha_composite(im, (int(x - im.width / 2), int(y - im.height / 2)))
+        nm, fn = fit_text(d, st_["facts"]["title"], 26, sz + 60, "Regular")
+        d.text((x, y + sz / 2 + 34), nm, font=fn, fill=(70, 60, 52), anchor="mm")
+    y = 470 + ((len(sts) - 1) // per_row) * (sz + 120) + sz / 2 + 120
+    old = [s_ for s_ in sts if s_["facts"].get("founded") and s_["facts"]["founded"] < 1900
+           and s_["facts"].get("kind") in ("shrine", "temple", "castle", "garden", "museum")]  # historic places only
+    if old:
+        o = min(old, key=lambda s_: s_["facts"]["founded"])["facts"]
+        yrs = int(day[:4]) - o["founded"]
+        d.line([(160, y - 40), (W - 160, y - 40)], fill=(150, 38, 30), width=2)
+        d.text((W / 2, y + 10), "oldest place today", font=F(30, "Regular"), fill=(110, 96, 86), anchor="mm")
+        t, ft = fit_text(d, f"{o['title']} · founded {o['founded']}", 40, W - 140)
+        d.text((W / 2, y + 62), t, font=ft, fill=(35, 28, 24), anchor="mm")
+        d.text((W / 2, y + 112), f"{yrs:,} years ago", font=F(34, "Bold"), fill=(150, 38, 30), anchor="mm")
+        y += 190
+    word = word_of_day(sts, day)
+    if word:
+        d.line([(160, y - 30), (W - 160, y - 30)], fill=(150, 38, 30), width=2)
+        d.text((W / 2, y + 20), "word of the day · 今日の言葉", font=F(30, "Regular"), fill=(110, 96, 86), anchor="mm")
+        d.text((W / 2, y + 140), word["kanji"], font=ImageFont.truetype(SERIF_JP, 150, index=0), fill=(35, 28, 24),
+               anchor="mm")
+        t, ft = fit_text(d, f"{word['romaji']} · {word['meaning']}", 40, W - 140)
+        d.text((W / 2, y + 270), t, font=ft, fill=(150, 38, 30), anchor="mm")
+    box = page.getbbox() or (0, 0, W, H)
+    shift = int((H - (box[3] - box[1])) / 2 - box[1])
+    paper.alpha_composite(page, (0, shift))
+    return paper
+
+
+def word_of_day(stamps, day):
+    """One word per day, never the same word twice on the trip."""
+    path, used = _cache("words_used.json")
+    for st_ in stamps:
+        w = st_["facts"].get("word")
+        if w and (w["kanji"] not in used or used[w["kanji"]] == day):
+            used[w["kanji"]] = day
+            json.dump(used, open(path, "w"), ensure_ascii=False)
+            return w
+    return None
+
+
 CARD = "polaroid"  # "material" for rounded Material cards (set per style in make)
 
 
@@ -451,6 +619,11 @@ class Card:
         self.photo = ImageOps.fit(src, (640, 640))  # a little larger than shown, so it can zoom without blur
         self.frame = self._frame()
         self.rot = self.TILTS[i % 4]
+        f = m.get("facts")
+        self.label = None
+        if f and f.get("kind") != "other" and f["title"] not in LABELLED:
+            self.label = placard(f)
+            LABELLED.add(f["title"])
 
     def _frame(self):
         m = self.m
@@ -538,6 +711,9 @@ class Card:
         base.alpha_composite(sh.filter(ImageFilter.GaussianBlur(8 + 10 * lift)),
                              (cx - c.width // 2 + 12 + int(10 * lift), cy - c.height // 2 + 18 + int(20 * lift)))
         base.alpha_composite(c, (cx - c.width // 2, cy - c.height // 2))
+        if self.label is not None and self.retired is None:  # museum label slides in under the photo
+            la = smooth((age - 8) / 8) * alpha
+            draw_label(base, self.label, cx - self.label.width / 2, cy + c.height / 2 - 30 + 30 * (1 - la), la)
         return base
 
 
@@ -587,6 +763,11 @@ class ClipCard:
         self.exiting = None
         d = ImageDraw.Draw(Image.new("RGB", (10, 10)))
         self.label, self.lf = fit_text(d, m["where"] or "", 34, 640)
+        f = m.get("facts")
+        self.placard = None
+        if f and f.get("kind") != "other" and f["title"] not in LABELLED:
+            self.placard = placard(f)
+            LABELLED.add(f["title"])
 
     @property
     def length(self):
@@ -637,6 +818,9 @@ class ClipCard:
         sh.paste((0, 0, 0, int(130 * alpha)), (0, 0), c.split()[3])
         base.alpha_composite(sh.filter(ImageFilter.GaussianBlur(12)), (x + 14, y + 22))
         base.alpha_composite(c, (x, y))
+        if self.placard is not None:
+            la = smooth((age - self.enter - 6) / 8) * alpha
+            draw_label(base, self.placard, (W - self.placard.width) / 2, y + c.height - self.placard.height - 120, la)
         return base
 
 
@@ -957,6 +1141,15 @@ def make(day, src=None, out=None, send=False, style=None):
     cards, j, last, linger, now, summary_k, started, route_seen, last_route = [], 0, None, 0, 0.0, 0, False, False, None
     audio_events = []
     shape = None
+    stamps = []
+    LABELLED.clear()
+
+    def add_stamp(m, x, y):
+        f = m.get("facts")
+        if (f and f.get("name_ja") and f.get("kind") != "other"
+                and f["title"] not in {s_["facts"]["title"] for s_ in stamps}):
+            stamps.append({"xy": (x + 64, y - 70), "img": seal(f["name_ja"], 92, seed=len(stamps)),
+                           "rot": (-8, 6, -4, 9, -6)[len(stamps) % 5], "at": count[0], "facts": f})
     petals = st.fx() or Petals()
     PTS = {"food": 100, "photo": 50, "clip": 250}
     from collections import deque
@@ -1002,7 +1195,7 @@ def make(day, src=None, out=None, send=False, style=None):
                         if k == cc.length:
                             cc.exiting = count[0]
                         fr = base.copy()
-                        fr.alpha_composite(pin_layer(pins, count[0], st.pin_icons)); petals.draw(fr); st.hud(fr, {"now": now, "events": len(pins)})
+                        fr.alpha_composite(pin_layer(pins, count[0], st.pin_icons)); draw_stamps(fr, stamps, count[0]); petals.draw(fr); st.hud(fr, {"now": now, "events": len(pins)})
                         for c in cards:
                             fr = c.draw(fr, count[0])
                         put(cc.draw(fr, count[0]))
@@ -1011,6 +1204,7 @@ def make(day, src=None, out=None, send=False, style=None):
                         x, y = proj(*m["ll"])
                         if 30 < x < W - 30 and 130 < y < 1680:
                             pins.append({"xy": (x, y), "name": m["pin"], "icon": "🎥", "at": count[0]})
+                            add_stamp(m, x, y)
                             petals.emit(x, y, n=45, burst=True, **({"points": PTS["clip"]} if st.name == "arcade" else {}))
                     j += 1
                     linger = 60
@@ -1024,17 +1218,18 @@ def make(day, src=None, out=None, send=False, style=None):
                     if 30 < x < W - 30 and 130 < y < 1680:
                         pins.append({"xy": (x, y), "name": m["pin"], "icon": "🍜" if m["kind"] == "food" else "📸",
                                      "at": count[0]})
+                        add_stamp(m, x, y)
                         petals.emit(x, y, n=45, burst=True, **({"points": PTS[m["kind"]]} if st.name == "arcade" else {}))
                 for k in range(int(HOLD * FPS)):
                     fr = base.copy()
-                    fr.alpha_composite(pin_layer(pins, count[0], st.pin_icons)); petals.draw(fr); st.hud(fr, {"now": now, "events": len(pins)})
+                    fr.alpha_composite(pin_layer(pins, count[0], st.pin_icons)); draw_stamps(fr, stamps, count[0]); petals.draw(fr); st.hud(fr, {"now": now, "events": len(pins)})
                     for c in cards:
                         fr = c.draw(fr, count[0])
                     put(fr)
                 j += 1
                 linger = 0
             fr = base.copy()
-            fr.alpha_composite(pin_layer(pins, count[0], st.pin_icons)); petals.draw(fr); st.hud(fr, {"now": now, "events": len(pins)})
+            fr.alpha_composite(pin_layer(pins, count[0], st.pin_icons)); draw_stamps(fr, stamps, count[0]); petals.draw(fr); st.hud(fr, {"now": now, "events": len(pins)})
             linger += 1
             if linger == 50:
                 for c in cards:
@@ -1056,6 +1251,13 @@ def make(day, src=None, out=None, send=False, style=None):
             put(fr)
         last = fr
     # closing: hold the summary card a moment, then fade out (the comic is its own 07:00 notification)
+    if last is not None and stamps:  # today's page of the stamp book: stamps, oldest place, word of the day
+        pg = stamp_page(stamps, day)
+        for k in range(int(0.6 * FPS)):
+            put(Image.blend(last.convert("RGBA"), pg, smooth(k / (0.6 * FPS))))
+        for k in range(int(4.5 * FPS)):
+            put(pg)
+        last = pg
     if last is not None:
         black = Image.new("RGBA", (W, H), (0, 0, 0, 255))
         for k in range(int(2.2 * FPS)):
@@ -1066,7 +1268,8 @@ def make(day, src=None, out=None, send=False, style=None):
     secs = count[0] / FPS
     # music
     import music
-    track = st.music() or music.pick(day)
+    daily_track = os.path.join(HERE, "music", f"day-{day}.wav")  # a new soundtrack made for this day (music.daily)
+    track = (daily_track if os.path.exists(daily_track) else None) or st.music() or music.pick(day)
     if track:
         inputs = ["-i", tmp, "-stream_loop", "-1", "-i", track]  # loops if the reel outlasts the track
         # music eases down around each clip (0.7 s ramps) instead of switching; clips fade in/out softly

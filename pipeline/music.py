@@ -99,6 +99,85 @@ def gaps(a, sr):
     return [k for k, x in enumerate(r) if x < 0.3 * med]
 
 
+PALETTES = [  # rotated by day so consecutive days never share instruments
+    "koto and shakuhachi with soft wooden percussion",
+    "shamisen and taiko drums with a gentle string section",
+    "biwa lute and koto with temple bells and light hand drums",
+    "shakuhachi flute over warm piano and soft rain-like chimes",
+    "koto arpeggios with a lo-fi beat and soft vinyl texture",
+    "shamisen with acoustic guitar and light shaker, folk feel",
+    "koto, harp and soft strings, cinematic and gentle",
+]
+CITY_MOOD = {"Tokyo": "modern city energy blended with tradition", "Kyoto": "ancient temples, autumn leaves, calm",
+             "Osaka": "lively street food night, playful", "Nara": "deer park, morning calm",
+             "Hakone": "mountain mist and hot springs", "Fujikawaguchiko": "Mount Fuji lake, wide and open"}
+
+
+def daily(day, seconds=60):
+    """A new soundtrack for this day: music/day-<date>.wav, shaped by the city, weather and title of the day."""
+    path = os.path.join(LIB, f"day-{day}.wav")
+    if os.path.exists(path):
+        return path
+    import datetime as dt
+    ctx = {}
+    try:
+        sc = json.load(open(os.path.join(HERE, "out", f"{day}.json")))
+        ctx["title"] = sc.get("title", "")
+        w = [p["weather"] for p in sc.get("panels", []) if p.get("weather")]
+        if w:
+            ctx["rain"] = any(x.get("rain", 0) >= 0.3 for x in w)
+            ctx["night"] = not w[-1].get("day", True)
+            ctx["temp"] = sum(x["temp"] for x in w) / len(w)
+    except (OSError, ValueError, KeyError):
+        pass
+    try:
+        sys.path.insert(0, HERE)
+        import reel
+        hl = json.load(open(os.path.join(HERE, "out", "highlights.json"))).get(day, [])
+        lls = [h["ll"] for h in hl if h.get("ll")]
+        ctx["city"] = reel.city_of(lls[len(lls) // 2]) if lls else ""
+    except Exception:
+        ctx["city"] = ""
+    n = dt.date.fromisoformat(day).toordinal()
+    mood = ["rainy and reflective" if ctx.get("rain") else "bright and hopeful",
+            CITY_MOOD.get(ctx.get("city", ""), "Japanese travel"),
+            "evening glow" if ctx.get("night") else "daytime"]
+    tempo = 72 + (n * 7) % 40
+    prompt = (f"traditional Japanese instrumental travel music, {PALETTES[n % len(PALETTES)]}, {', '.join(mood)}, "
+              f"inspired by '{ctx.get('title', '')}', melodic and warm, {tempo} bpm")
+    import torch, wave
+    from transformers import AutoProcessor, MusicgenForConditionalGeneration
+    import comic
+    comic.free_gpu()
+    proc = AutoProcessor.from_pretrained(MODEL)
+    model = MusicgenForConditionalGeneration.from_pretrained(MODEL, torch_dtype=torch.float16).to("cuda")
+    sr = model.config.audio_encoder.sampling_rate
+    torch.manual_seed(n)
+    for attempt in range(4):  # keep a take with no silent gaps
+        inp = proc(text=[prompt], padding=True, return_tensors="pt").to("cuda")
+        with torch.no_grad():
+            audio = model.generate(**inp, do_sample=True, guidance_scale=3.5, max_new_tokens=int(seconds * 50))
+        a = audio[0].float().cpu().numpy().T
+        if not gaps(a, sr):
+            break
+    a = a / max(1e-6, np.abs(a).max()) * 0.89
+    os.makedirs(LIB, exist_ok=True)
+    with wave.open(path, "wb") as w:
+        w.setnchannels(a.shape[1]); w.setsampwidth(2); w.setframerate(sr)
+        w.writeframes((a * 32767).astype("<i2").tobytes())
+    meta_p = os.path.join(LIB, "daily.json")
+    try:
+        meta = json.load(open(meta_p))
+    except (OSError, ValueError):
+        meta = {}
+    meta[day] = {"prompt": prompt, "seconds": round(len(a) / sr, 1)}
+    json.dump(meta, open(meta_p, "w"), indent=1, ensure_ascii=False)
+    del model
+    torch.cuda.empty_cache()
+    print("made", path, "|", prompt)
+    return path
+
+
 def pick(day):
     """The day's track (rotates through the library)."""
     tracks = sorted(f for f in os.listdir(LIB) if f.endswith(".wav") and f.startswith("track")) if os.path.isdir(LIB) else []
@@ -109,5 +188,7 @@ def pick(day):
 
 
 if __name__ == "__main__":
-    if sys.argv[1] == "library":
+    if sys.argv[1] == "daily":
+        daily(sys.argv[2])
+    elif sys.argv[1] == "library":
         library(only={int(x) for x in sys.argv[2].split(",")} if len(sys.argv) > 2 else None)

@@ -14,8 +14,9 @@ APPS = [  # name, emoji, description, link, internal health check (host, port)
   ("Immich", "📷", "Photo backup from your phone", f"https://{TS}:2283", ("127.0.0.1", 2283)),
   ("Comics", "📖", "Every trip comic (and demos)", f"https://{TS}:8446/comics", ("127.0.0.1", 3030)),
   ("Trip map", "🗺️", "Japan highlights, pinned where they were taken", f"https://{TS}:8446/trip-map", ("127.0.0.1", 3030)),
-  ("Trip Copilot", "🧭", "Japan trip alerts · pause, plan & log", f"https://{TS}:8445/copilot/?t=58e85bcbb3888400d65e", ("127.0.0.1", 8790)),
+  ("Trip Copilot", "🧭", "Japan trip alerts · pause, plan & log", f"https://{TS}:8445/copilot/?t=YOUR-TOKEN", ("127.0.0.1", 8790)),
   ("Trip alerts feed", "🔔", "ntfy · every alert sent to the phones", f"https://{TS}:8445/trip-YOUR-TOPIC", ("127.0.0.1", 2586)),
+  ("Guide me here", "🎧", "Spoken guide for where you are now · arrives in ntfy in ~1 min", f"https://{TS}:8445/guide/now?t=YOUR-TOKEN", ("127.0.0.1", 8791)),
 ]
 
 def up(hp):

@@ -1,5 +1,15 @@
 # Incidents (short postmortems)
 
+### 0. Nightly job OOM-killed twice, and the failure alert never fired (trip day 7)
+- **Impact:** no comic or reel at 07:00, and no "job failed" alert.
+- **Root causes (three):** (a) the audio guide's TTS model sat in GPU memory all night → FLUX.2 ran out of VRAM;
+  (b) every model stayed resident in one long process until 32 GB of RAM ran out; (c) the living-photo model alone
+  peaked at 21.6 GB of RAM. Separately, an apostrophe in the alert's systemd `ExecStart` made that unit invalid.
+- **Fix:** TTS forced to CPU; heavy steps (living photos, music, reel) run as separate processes; living photos made
+  two-stage (text encoder → embeddings → free it → video model loaded straight onto the GPU): **peak RAM 21.6 → 11 GB**,
+  and 116 s instead of ~190 s per clip; alert moved into a script.
+- **Lesson:** a failure alert is a component too — it needs a test, not just a config line.
+
 ### 1. Morning reel failed at 03:50, delivered on time anyway (trip day 5)
 - **Impact:** "⚠️ Today's reel failed" alert; delivery deadline 07:15.
 - **Root causes (two, independent):** (a) the headless browser couldn't click Dawarich's Render button (a studio panel
