@@ -1,0 +1,1 @@
+In copilot.py, `parse_rows()` gives each row an id from date|time|type|title. Two identical rows in the sheet therefore get the same id, and the second one is never alerted. Make ids unique: the first occurrence keeps the plain id; later duplicates (in sheet order) get "-2", "-3", ... appended. Ids of non-duplicated rows must not change.

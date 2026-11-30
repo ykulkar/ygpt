@@ -46,3 +46,9 @@ Claude Code wrote the code; these are the calls that shaped what it does.
 - Built it to grade itself: my lineup vs. its rule vs. hindsight each week, so "is the AI helping?" has a number.
 - When Sleeper and ESPN disagree on an injury, it asks me to verify instead of picking a winner, and logs which source
   turned out right.
+
+**Delegating code to local models**
+- Wanted hybrid: Claude for the hard calls, the local model for simple edits. Measured it before adopting it; the
+  first design cost more Claude than doing the work directly, so the default became Qwen first → Haiku diff review
+  → escalate to Claude.
+- Every result counts only after reading the diff, because tests and AI review both missed invented data.

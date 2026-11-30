@@ -148,6 +148,7 @@ see [docs/decisions.md](docs/decisions.md).
 | `trip-copilot/` | Live alert service (Docker) + ntfy config |
 | `foodmap/` | Food Map web app (FastAPI + Leaflet PWA) |
 | `home-page/` | Home page for all services |
+| `bench/coding-agents/` | Local models vs Claude on 12 coding tasks from this repo |
 | `helpers/` | Research digest, deal brief, price watch, fantasy copilot |
 | `bench/` | LLM benchmarks, image-model bake-off, the LoRA experiment |
 | `services/` | Compose files for Immich, Dawarich, Home Assistant, Matter, AdGuard, Jellyfin |

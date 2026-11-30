@@ -76,3 +76,20 @@ Sleeper's final pre-kickoff values. Backtest, weeks 1–11 (2026):
   RB 6.7 / +0.2, K 4.1 / −1.1, DEF 5.1 / −1.3. Projections run low for QBs and WRs on my roster.
 - From week 12, every sent suggestion and every source conflict is logged live and graded the next Tuesday
   (`copilot.py report`), so the hit rate comes from advice actually given, not reconstructed.
+
+## 8. Local models vs. Claude for coding tasks ([`bench/coding-agents/`](../bench/coding-agents/))
+12 tasks from this repo with hidden tests; local Qwen via Aider, hybrids, and Claude alone. Accepted = hidden tests
+pass **and** manual diff review finds nothing wrong.
+
+| Setup | Accepted | Claude use / task vs. Claude alone |
+|---|---|---|
+| Qwen 3.6 alone (RTX 3090) | 64% | none |
+| Qwen 3.8 alone | 92% | none |
+| Claude plans + reviews, Qwen codes | 92% | +25% |
+| Qwen first, **Haiku** reviews, escalate to Claude | 92% | **−52%** |
+| Claude alone | 100% | — |
+
+- Local models fail on edge cases rather than task size, and skip deletions in "move" refactors.
+- Hidden tests and both AI reviewers approved an invented config entry; only reading the diff caught it.
+- On small tasks a Claude planner/reviewer costs more than Claude doing the task (≈19k tokens of fixed overhead per
+  call); a cheap reviewer is what makes delegation pay.

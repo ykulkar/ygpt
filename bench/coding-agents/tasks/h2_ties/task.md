@@ -1,0 +1,2 @@
+Bug report: in a test league a week ended 120.0-120.0. The Tuesday recap title said "LOST", and in `report()` the overrides line counted that week oddly. Ties are possible in Sleeper.
+Fix: grade_week's result gets a "result" field: "W", "L" or "T" ("won" stays, True only for W). The recap title shows WON / LOST / TIED. Also a week with no opponent (bye / median) must not crash and gets result "-" with won False.

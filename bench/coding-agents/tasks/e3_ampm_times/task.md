@@ -1,0 +1,1 @@
+In copilot.py, `parse_rows()` only understands "HH:MM" times in the itinerary sheet. Also accept 12-hour times, case-insensitive, with or without a space and with or without minutes: "9pm" -> "21:00", "9:30 am" -> "09:30", "12am" -> "00:00", "12:15PM" -> "12:15". 24-hour times like "21:05" or "7:05" keep working ("07:05"). Anything unparseable still becomes "".
