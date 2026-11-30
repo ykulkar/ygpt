@@ -47,3 +47,8 @@ Small sample (1–3 runs per task per setup): treat differences of one task as n
 [`judgement-log.md`](judgement-log.md): 7 corrections to the harness and tests made during the run (a thinking-mode
 bug that swallowed local edits, three wrong or weak tests, a missed call-site check, a usage-limit invalidation), each
 with what was re-graded. [`review-notes.md`](review-notes.md): what manual review found that tests didn't.
+
+## Day-to-day: `ydelegate`
+The winning setup as a command: `ydelegate "task" file.py …` inside a git repo. Qwen writes the change, Haiku reviews
+only the diff (and is told to reject invented data), one local fix round, then escalation to Claude if Haiku still
+objects. Nothing is committed — the last step is always me reading `git diff`.

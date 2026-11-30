@@ -1,0 +1,31 @@
+#!/bin/bash
+# ydelegate "task description" file1.py [file2.py ...]
+# Qwen (local, via Aider) writes the change -> Claude Haiku reviews only the diff -> one Qwen fix round ->
+# if Haiku still objects, Claude (default model) finishes it. Nothing is committed: read the diff yourself.
+# Options: YD_MODEL=qwen38 for the slower, more careful local model. YD_NO_ESCALATE=1 to stop before Claude.
+set -e
+[ $# -ge 2 ] || { sed -n 2,5p "$0"; exit 1; }
+git rev-parse --git-dir >/dev/null 2>&1 || { echo "run inside a git repo"; exit 1; }
+TASK="$1"; shift
+case "${YD_MODEL:-qwen36}" in
+  qwen38) M=ollama_chat/hf.co/unsloth/Qwen3.8-27B-GGUF:UD-Q5_K_M ;;
+  *)      M=ollama_chat/hf.co/unsloth/Qwen3.6-35B-A3B-GGUF:UD-IQ4_NL ;;
+esac
+AIDER="$HOME/codebench/.venv/bin/aider --model $M --model-settings-file $HOME/codebench/model-settings.yml --yes-always --no-auto-commits --no-show-model-warnings --no-check-update --no-analytics --no-gitignore --no-stream"
+export OLLAMA_API_BASE=http://127.0.0.1:11434
+diffall(){ git diff -- . ":(exclude).aider*"; for f in $(git ls-files -o --exclude-standard | grep -v "^\.aider"); do file -b --mime "$f" | grep -q text && { echo "+++ new file $f"; cat "$f"; }; done; }
+review(){ printf 'Review this change for the task below. Reply exactly LGTM if it fully and correctly implements the task and changes nothing else (no invented data or config entries). Otherwise list concrete problems, max 150 words.\n\nTASK:\n%s\n\nDIFF:\n%s' "$TASK" "$(diffall | head -c 60000)" | claude -p --model haiku --allowedTools "" --no-session-persistence; }
+echo "▶ local model (${YD_MODEL:-qwen36}) writing the change…"; $AIDER --message "$TASK" "$@" >/tmp/ydelegate.log 2>&1
+for round in 1 2; do
+  echo "▶ Haiku review $round…"; R=$(review); echo "$R"
+  [[ "$(echo "$R" | tr -d '[:space:].' | tr a-z A-Z)" == LGTM ]] && { echo "✅ approved — now read it: git diff"; exit 0; }
+  if [ $round = 1 ]; then echo "▶ local fix round…"; $AIDER --message "Reviewer asked for these fixes:
+$R
+
+Original task:
+$TASK" "$@" >>/tmp/ydelegate.log 2>&1; fi
+done
+[ -n "$YD_NO_ESCALATE" ] && { echo "⚠️ reviewer still objects; stopping (YD_NO_ESCALATE)"; exit 2; }
+echo "▶ escalating to Claude…"
+printf 'A junior attempt at this task is applied in the repo, but review found:\n%s\n\nFinish the task correctly with minimal edits. Do not commit.\n\nTASK:\n%s' "$R" "$TASK" | claude -p --allowedTools "Read Edit Write Glob Grep" --permission-mode acceptEdits --no-session-persistence
+echo "✅ done — now read it: git diff"
