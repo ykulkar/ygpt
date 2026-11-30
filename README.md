@@ -73,6 +73,7 @@ names, client lists, password hashes) are not included.
 - **Research digest** — new papers and lab posts, ranked and explained against a profile
 - **Deal brief** — daily electronics deals by category, filtered and summarised by a local model
 - **Price watch** — price-drop alerts on specific things I want ([`helpers/price-watch/`](helpers/price-watch/))
+- **Fantasy Copilot** — Sleeper fantasy football alerts: injured/bye starters, pre-kickoff lineup checks, weekly recap, waiver ideas ([`helpers/fantasy-copilot/`](helpers/fantasy-copilot/))
 
 ### 🔬 Benchmarks ([`bench/`](bench/))
 - Local LLMs compared on quality, refusals and speed ([`bench/model-compare/`](bench/model-compare/), [`bench/llm/`](bench/llm/))
@@ -147,7 +148,7 @@ see [docs/decisions.md](docs/decisions.md).
 | `trip-copilot/` | Live alert service (Docker) + ntfy config |
 | `foodmap/` | Food Map web app (FastAPI + Leaflet PWA) |
 | `home-page/` | Home page for all services |
-| `helpers/` | Research digest, deal brief, price watch |
+| `helpers/` | Research digest, deal brief, price watch, fantasy copilot |
 | `bench/` | LLM benchmarks, image-model bake-off, the LoRA experiment |
 | `services/` | Compose files for Immich, Dawarich, Home Assistant, Matter, AdGuard, Jellyfin |
 | `ops/` | Health monitor, digest, RGB lights, systemd units, udev rule |

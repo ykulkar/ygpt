@@ -1,0 +1,5 @@
+{
+ "user_id": "your Sleeper user_id (https://api.sleeper.app/v1/user/<username>)",
+ "league_id": "your league_id (https://api.sleeper.app/v1/user/<user_id>/leagues/nfl/<season>)",
+ "ntfy_url": "http://127.0.0.1:2586/<random-topic>"
+}
