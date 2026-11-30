@@ -4,6 +4,8 @@
 # if Haiku still objects, Claude (default model) finishes it. Nothing is committed: read the diff yourself.
 # Options: YD_MODEL=qwen36 for the faster, less careful local model (default qwen38). YD_NO_ESCALATE=1 to stop before Claude.
 set -e
+# Hold the GPU lease (ygpu) for the whole run; wait up to 2 min, then give up (e.g. during the nightly reel).
+if [ -z "$YGPU_LEASE" ] && command -v ygpu >/dev/null; then exec ygpu run ydelegate --wait 120 -- "$0" "$@"; fi
 [ $# -ge 2 ] || { sed -n 2,5p "$0"; exit 1; }
 git rev-parse --git-dir >/dev/null 2>&1 || { echo "run inside a git repo"; exit 1; }
 TASK="$1"; shift

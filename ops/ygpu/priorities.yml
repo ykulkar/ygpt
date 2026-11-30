@@ -1,0 +1,9 @@
+# yGPT GPU priorities. One GPU lease at a time; higher priority can preempt lower.
+# vram_gb: rough peak need (informational + free-memory check). grace_s: time to exit after SIGTERM.
+defaults: {priority: 10, vram_gb: 20, grace_s: 30, fail_open_at: 90}
+jobs:
+  nightly-reel:   {priority: 100, vram_gb: 23, grace_s: 120, note: "day-comic.service: comic, FLUX, Wan living photos, MusicGen, reel"}
+  lora-train:     {priority: 50,  vram_gb: 22, grace_s: 120}
+  ydelegate:      {priority: 30,  vram_gb: 21, grace_s: 20}
+  benchmark:      {priority: 20,  vram_gb: 21, grace_s: 20}
+  adhoc:          {priority: 10,  vram_gb: 18, grace_s: 10}

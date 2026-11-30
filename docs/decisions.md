@@ -52,3 +52,8 @@ Claude Code wrote the code; these are the calls that shaped what it does.
   first design cost more Claude than doing the work directly, so the default became Qwen first → Haiku diff review
   → escalate to Claude.
 - Every result counts only after reading the diff, because tests and AI review both missed invented data.
+
+**GPU scheduling**
+- Asked for priorities so the nightly reel always wins the GPU; chose a small lease manager over a cluster scheduler.
+- Graceful preemption (signal + grace) rather than instant kills, and fail-open for the nightly: a scheduler bug must
+  never cost the day's reel.

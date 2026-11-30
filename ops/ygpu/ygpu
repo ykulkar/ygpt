@@ -1,0 +1,206 @@
+#!/usr/bin/env python3
+"""ygpu — GPU lease manager for yGPT (one GPU, many jobs).
+
+  ygpu run JOB [--wait SEC | --no-wait] -- CMD ...   run CMD holding the GPU lease as JOB
+  ygpu status                                         who holds the GPU, who waits, VRAM
+  ygpu log [N]                                        last N decisions
+
+Rules: free GPU -> lease granted. Holder has lower priority -> it gets SIGTERM, a grace period, then SIGKILL.
+Holder has equal/higher priority -> wait (highest-priority waiter goes next) or give up after --wait.
+Nested calls inside a lease pass straight through. If ygpu itself fails, jobs at or above `fail_open_at`
+run anyway (a scheduler bug must never cost the nightly reel); lower jobs exit 75.
+Granting a lease unloads idle ollama models so the new job gets the memory.
+"""
+import fcntl, json, os, signal, subprocess, sys, time, urllib.request
+from pathlib import Path
+CONF = Path(os.environ.get("YGPU_CONF", Path.home()/".config/ygpt/priorities.yml"))
+STATE = Path(os.environ.get("YGPU_STATE", Path.home()/".local/state/ygpu")); STATE.mkdir(parents=True, exist_ok=True)
+LOCK, LEASE, WAIT, LOG = STATE/"lock", STATE/"lease.json", STATE/"waiters", STATE/"events.jsonl"
+WAIT.mkdir(exist_ok=True)
+OLLAMA = "http://127.0.0.1:11434"
+
+GOOD = STATE/"last_good_config.json"
+FALLBACK = {"defaults": {"priority": 10, "grace_s": 30, "fail_open_at": 90}, "jobs": {"nightly-reel": {"priority": 100, "grace_s": 120}}}
+
+def conf():
+    """Current config; if it is broken, the last good copy; if none, a built-in table that still protects the nightly."""
+    try:
+        import yaml
+        c = yaml.safe_load(CONF.read_text())
+        if not isinstance(c, dict) or not isinstance(c.get("jobs", {}), dict): raise ValueError("config must be a mapping with a jobs mapping")
+        GOOD.write_text(json.dumps(c))
+    except Exception as e:
+        log("config_error", conf=str(CONF), error=str(e).splitlines()[0][:120],
+            using="last good copy" if GOOD.exists() else "built-in fallback")
+        c = json.loads(GOOD.read_text()) if GOOD.exists() else FALLBACK
+    return c.get("defaults", {}), c.get("jobs", {})
+
+def job_cfg(job):
+    d, j = conf(); out = dict(d); out.update(j.get(job, {})); out["known"] = job in j; return out
+
+def log(ev, **kw):
+    rec = {"t": time.strftime("%Y-%m-%d %H:%M:%S"), "ev": ev, **kw}
+    with LOG.open("a") as f: f.write(json.dumps(rec) + "\n")
+    print(f"[ygpu] {ev} " + " ".join(f"{k}={v}" for k, v in kw.items()), file=sys.stderr, flush=True)
+
+def alive(pid):
+    try: os.kill(pid, 0); return True
+    except ProcessLookupError: return False
+    except PermissionError: return True
+
+class Locked:
+    def __enter__(self): self.f = open(LOCK, "w"); fcntl.flock(self.f, fcntl.LOCK_EX); return self
+    def __exit__(self, *a): fcntl.flock(self.f, fcntl.LOCK_UN); self.f.close()
+
+def read_lease():
+    try: l = json.loads(LEASE.read_text())
+    except Exception: return None
+    return l if alive(l["pid"]) else None
+
+def waiters():
+    out = []
+    for f in WAIT.glob("*.json"):
+        try: w = json.loads(f.read_text())
+        except Exception: continue
+        if alive(w["pid"]): out.append(w)
+        else: f.unlink(missing_ok=True)
+    return sorted(out, key=lambda w: (-w["priority"], w["since"]))
+
+def vram():
+    try:
+        o = subprocess.run(["nvidia-smi", "--query-gpu=memory.used,memory.total", "--format=csv,noheader,nounits"],
+                           capture_output=True, text=True, timeout=10).stdout.split(",")
+        return int(o[0]) / 1024, int(o[1]) / 1024
+    except Exception: return None, None
+
+def gpu_users():
+    """Processes holding GPU memory (pid:name:MiB) — to spot jobs that bypass ygpu."""
+    try:
+        o = subprocess.run(["nvidia-smi", "--query-compute-apps=pid,process_name,used_memory", "--format=csv,noheader,nounits"],
+                           capture_output=True, text=True, timeout=10).stdout
+        return [":".join(x.strip() for x in l.split(",")) for l in o.splitlines() if l.strip()]
+    except Exception: return []
+
+def unload_ollama():
+    try:
+        ps = json.load(urllib.request.urlopen(OLLAMA + "/api/ps", timeout=5)).get("models", [])
+        for m in ps:
+            req = urllib.request.Request(OLLAMA + "/api/generate", data=json.dumps({"model": m["name"], "keep_alive": 0}).encode(),
+                                         headers={"Content-Type": "application/json"})
+            urllib.request.urlopen(req, timeout=60).read()
+        if ps:   # ollama frees VRAM asynchronously: wait until it is really gone (max 30 s)
+            before = vram()[0] or 0; need = sum(m.get("size_vram", 0) for m in ps) / 2**30
+            for _ in range(60):
+                used = vram()[0]
+                if used is None or used <= max(before - need * 0.9, 0.5): break
+                time.sleep(0.5)
+        return [m["name"] for m in ps]
+    except Exception as e: return [f"error: {e}"]
+
+def preempt(holder, by):
+    log("preempt", victim=holder["job"], victim_prio=holder["priority"], by=by["job"], by_prio=by["priority"])
+    try: os.kill(holder["pid"], signal.SIGTERM)   # holder's ygpu forwards to its job, waits grace, then kills
+    except ProcessLookupError: pass
+
+def run(job, cmd, wait_s):
+    if os.environ.get("YGPU_LEASE"):                       # nested inside an existing lease
+        os.execvp(cmd[0], cmd)
+    cfg = job_cfg(job)
+    me = {"job": job, "priority": cfg["priority"], "pid": os.getpid(), "since": time.time()}
+    if not cfg["known"]: log("unknown_job", job=job, priority=cfg["priority"])
+    try:
+        granted = acquire(me, cfg, wait_s)
+    except Exception as e:
+        if cfg["priority"] >= cfg.get("fail_open_at", 90):
+            log("fail_open", job=job, error=repr(e)); granted = True
+        else:
+            log("ygpu_error", job=job, error=repr(e)); return 75
+    if not granted: return 75
+    return supervise(me, cfg, cmd)
+
+def acquire(me, cfg, wait_s):
+    wf = WAIT/f"{me['pid']}.json"; deadline = None if wait_s is None else time.time() + wait_s
+    asked = set(); announced = False
+    try:
+        while True:
+            with Locked():
+                holder = read_lease()
+                if holder is None:
+                    top = waiters()
+                    others = [w for w in top if w["pid"] != me["pid"]]
+                    if not others or (others[0]["priority"], -others[0]["since"]) < (me["priority"], -me["since"]):
+                        LEASE.write_text(json.dumps(me)); wf.unlink(missing_ok=True)
+                        unloaded = unload_ollama(); used, tot = vram()
+                        log("grant", job=me["job"], prio=me["priority"], unloaded_ollama=unloaded or "-",
+                            vram_used_gb=None if used is None else round(used, 1))
+                        if used is not None and tot - used < cfg.get("vram_gb", 0) * 0.9:
+                            log("vram_warning", job=me["job"], free_gb=round(tot - used, 1), wants_gb=cfg.get("vram_gb"), gpu_users=gpu_users())
+                        return True
+                elif holder["priority"] < me["priority"] and holder["pid"] not in asked:
+                    preempt(holder, me); asked.add(holder["pid"])
+                if not wf.exists(): wf.write_text(json.dumps(me))
+            if not announced:
+                h = holder or {}
+                log("wait", job=me["job"], prio=me["priority"], holder=h.get("job", "-"), holder_prio=h.get("priority", "-"))
+                announced = True
+            if deadline is not None and time.time() > deadline:
+                log("gave_up", job=me["job"], waited_s=wait_s, holder=(holder or {}).get("job", "-")); return False
+            time.sleep(2)
+    finally:
+        if wf.exists() and json.loads(wf.read_text()).get("pid") == me["pid"]: wf.unlink(missing_ok=True)
+
+def supervise(me, cfg, cmd):
+    env = dict(os.environ, YGPU_LEASE=me["job"], YGPU_JOB=me["job"])
+    t0 = time.time(); rc = None; p = subprocess.Popen(cmd, env=env, start_new_session=True)
+    with Locked():
+        l = read_lease()
+        if l and l["pid"] == me["pid"]: l["child_pgid"] = p.pid; LEASE.write_text(json.dumps(l))
+    state = {"preempted": False}
+    def on_term(sig, frm):
+        if state["preempted"]: return
+        state["preempted"] = True
+        log("stopping", job=me["job"], grace_s=cfg.get("grace_s", 30))
+        try: os.killpg(p.pid, signal.SIGTERM)
+        except ProcessLookupError: pass
+    signal.signal(signal.SIGTERM, on_term); signal.signal(signal.SIGINT, on_term)
+    try:
+        while True:
+            try:
+                rc = p.wait(timeout=1); break
+            except subprocess.TimeoutExpired:
+                if state["preempted"] and time.time() - state.setdefault("t", time.time()) > cfg.get("grace_s", 30):
+                    log("killed", job=me["job"], reason="grace expired")
+                    try: os.killpg(p.pid, signal.SIGKILL)
+                    except ProcessLookupError: pass
+    finally:
+        with Locked():
+            l = read_lease()
+            if l and l["pid"] == me["pid"]: LEASE.unlink(missing_ok=True)
+        log("release", job=me["job"], rc=rc, secs=round(time.time() - t0), preempted=state["preempted"])
+    return 143 if state["preempted"] else rc
+
+def status():
+    l = read_lease(); used, tot = vram()
+    print(f"GPU: {used:.1f}/{tot:.1f} GB used" if used is not None else "GPU: nvidia-smi unavailable")
+    print(f"Lease: {l['job']} (prio {l['priority']}, pid {l['pid']}, {round(time.time()-l['since'])} s)" if l else "Lease: free")
+    for w in waiters(): print(f"Waiting: {w['job']} (prio {w['priority']}, pid {w['pid']}, {round(time.time()-w['since'])} s)")
+    for u in gpu_users(): print("GPU process: " + u)
+    try:
+        ps = json.load(urllib.request.urlopen(OLLAMA + "/api/ps", timeout=5)).get("models", [])
+        if ps: print("ollama loaded: " + ", ".join(m["name"] for m in ps))
+    except Exception: pass
+
+if __name__ == "__main__":
+    a = sys.argv[1:]
+    if not a or a[0] in ("-h", "--help"): print(__doc__); sys.exit(0)
+    if a[0] == "status": status(); sys.exit(0)
+    if a[0] == "log":
+        n = int(a[1]) if len(a) > 1 else 20
+        sys.stdout.write("".join(LOG.read_text().splitlines(True)[-n:]) if LOG.exists() else "no events\n"); sys.exit(0)
+    if a[0] == "run" and "--" in a:
+        i = a.index("--"); opts, cmd = a[1:i], a[i+1:]
+        job = opts[0]; wait_s = None
+        if "--no-wait" in opts: wait_s = 0
+        if "--wait" in opts: wait_s = float(opts[opts.index("--wait") + 1])
+        sys.exit(run(job, cmd, wait_s))
+    print(__doc__); sys.exit(2)
