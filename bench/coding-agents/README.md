@@ -49,6 +49,6 @@ bug that swallowed local edits, three wrong or weak tests, a missed call-site ch
 with what was re-graded. [`review-notes.md`](review-notes.md): what manual review found that tests didn't.
 
 ## Day-to-day: `ydelegate`
-The winning setup as a command: `ydelegate "task" file.py …` inside a git repo. Qwen writes the change, Haiku reviews
+The winning setup as a command: `ydelegate "task" file.py …` inside a git repo. Qwen 3.8 (more careful; `YD_MODEL=qwen36` for faster) writes the change, Haiku reviews
 only the diff (and is told to reject invented data), one local fix round, then escalation to Claude if Haiku still
 objects. Nothing is committed — the last step is always me reading `git diff`.
