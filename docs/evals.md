@@ -58,3 +58,21 @@ See the Mt. Fuji incident in [incidents.md](incidents.md) for why "every photo, 
   the real false alert. All pass.
 - **Machine health:** 3 days of 2-minute samples showed 26 hot spells, 20 of them under 4 minutes; alerts now require
   persistence (3 checks), use 5 °C hysteresis, and relax during intentional GPU work.
+
+## 7. Fantasy lineup advice vs. my own calls (Fantasy Copilot)
+Each week is graded three ways from the same roster: **my lineup**, the **copilot's rule** (best projected lineup,
+skipping players with no game or a zero projection) and the **best possible** lineup in hindsight. Projections are
+Sleeper's final pre-kickoff values. Backtest, weeks 1–11 (2026):
+
+| | Total pts | Avg/week | Share of best possible |
+|---|---|---|---|
+| My lineups | 1707.4 | 155.2 | 92.5% |
+| Copilot rule (projections) | 1707.2 | 155.2 | 92.5% |
+| Best possible (hindsight) | 1845.8 | 167.8 | 100.0% |
+
+- I overrode the rule in 3 weeks: better in 2, worse in 1, **net +0.2 pts**. The rule and my judgement are even so far;
+  the 7.5% gap to hindsight is the part neither can see in advance.
+- Projection error by position (actual − projected): QB MAE 8.5 / bias **+3.3**, WR 7.7 / +2.1, TE 6.8 / +1.5,
+  RB 6.7 / +0.2, K 4.1 / −1.1, DEF 5.1 / −1.3. Projections run low for QBs and WRs on my roster.
+- From week 12, every sent suggestion and every source conflict is logged live and graded the next Tuesday
+  (`copilot.py report`), so the hit rate comes from advice actually given, not reconstructed.

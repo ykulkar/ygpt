@@ -19,3 +19,4 @@ __pycache__/
 state.json
 events.jsonl
 players.json
+ledger/

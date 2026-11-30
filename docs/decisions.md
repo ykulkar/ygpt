@@ -40,3 +40,9 @@ Claude Code wrote the code; these are the calls that shaped what it does.
 - Draw at 03:00 after the phone syncs overnight; deliver at 07:00–07:15 so nothing wakes anyone.
 - Kept extra models installed for future tests rather than deleting them; kept the machine's other services untouched
   while building trip tooling ("don't change anything else on the machine").
+
+**Fantasy Copilot**
+- Read-only: it recommends, I make every move. No login token, so it cannot act on my account.
+- Built it to grade itself: my lineup vs. its rule vs. hindsight each week, so "is the AI helping?" has a number.
+- When Sleeper and ESPN disagree on an injury, it asks me to verify instead of picking a winner, and logs which source
+  turned out right.

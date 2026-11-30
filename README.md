@@ -73,7 +73,7 @@ names, client lists, password hashes) are not included.
 - **Research digest** — new papers and lab posts, ranked and explained against a profile
 - **Deal brief** — daily electronics deals by category, filtered and summarised by a local model
 - **Price watch** — price-drop alerts on specific things I want ([`helpers/price-watch/`](helpers/price-watch/))
-- **Fantasy Copilot** — Sleeper fantasy football alerts: injured/bye starters, pre-kickoff lineup checks, weekly recap, waiver ideas ([`helpers/fantasy-copilot/`](helpers/fantasy-copilot/))
+- **Fantasy Copilot** — Sleeper fantasy football alerts, injuries cross-checked against ESPN, and a weekly grade of its advice vs. my own calls ([`helpers/fantasy-copilot/`](helpers/fantasy-copilot/))
 
 ### 🔬 Benchmarks ([`bench/`](bench/))
 - Local LLMs compared on quality, refusals and speed ([`bench/model-compare/`](bench/model-compare/), [`bench/llm/`](bench/llm/))

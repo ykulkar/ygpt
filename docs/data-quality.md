@@ -8,6 +8,8 @@
 | **Google Sheet** (itinerary) | dates, times, places, hotels, notes | the sheet is the plan of record | Cached in the copilot's store; sheet errors are logged and the last good copy is used |
 | **Operator feeds** (JR West, JR Central, Kintetsu, Hakone, JMA) | line status, warnings | per-line status + key | Feeds report every line in a region → filtered to the lines we use that day |
 | **Food Map** | dishes with time, place, restaurant | dish time & location | AI-named restaurants can be wrong → shown as-is, fixable in the app |
+| **Sleeper** (fantasy league) | rosters, lineups, injury status, weekly projections, actual points | lineups and actual points (league of record) | Injury status can lag or differ from other reporters → cross-checked against ESPN; 112 of 153 rostered players have no ESPN id → name join |
+| **ESPN** injury report | status + short news note | status when matched by ESPN id | Long-term IR players drop off the report → "not listed" is treated as *unknown*, never as healthy; wording differs ("Active", "Injured Reserve") → normalised |
 
 ## Checks and what they caught
 
@@ -35,3 +37,20 @@ once and sends a failure alert; the reel stage is independent of the comic stage
 
 **Audit trail.** Every alert decision is logged (`sent`, `held_quiet_hours`, `suppressed` with reason,
 `disruption_suppressed` with the allowed-line list). Dry-run tools replay a day without sending anything.
+
+## Fantasy Copilot: cross-source checks and reconciliation
+
+**Join quality is measured, not assumed.** Sleeper players are joined to ESPN by ESPN id first, then by normalised name
+(punctuation and Jr./II stripped) with a team check learned from the id matches. Ambiguous names are not matched.
+First run over all 140 rostered skill players: 36 by id, 82 by name, 22 not on ESPN's report.
+
+**Disagreement is surfaced, not resolved by code.** If one source says Out/Doubtful/IR and the other doesn't, the alert
+is "⚠️ Verify before kickoff" with both statuses and ESPN's note, and I decide. Every change in agreement for every
+rostered player is logged (`ledger/xcheck.jsonl`); after the games, each conflict is resolved against what happened
+(did the player score?) and credited to the source that was right.
+
+**Reconcile to the league of record.** The grader rebuilds every week from Sleeper's per-player points. Its season total
+for my team (1,707.4) matches the league's official points-for (1,707) before any analysis is trusted.
+
+**What the backtest caught.** Week 6 had an **empty kicker slot**: no one started. It is exactly the case the
+empty-slot alert now catches before kickoff, and the grader now records empty slots every week.
