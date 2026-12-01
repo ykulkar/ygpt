@@ -14,7 +14,7 @@ sys.path.insert(0, HERE)
 import comic  # noqa: E402
 
 SR = 24000
-VOICE = "af_heart"
+VOICE = "am_michael"  # a warm male narrator (user asked for a man's voice)
 _TTS = None
 
 
@@ -27,6 +27,10 @@ def _facts_for(m):
         bits.append(f"(founded {f['founded']})")
     if f.get("fact"):
         bits.append(f"- {f['fact']}")
+    if f.get("india_link"):
+        bits.append(f"[India link, sourced: {f['india_link']}]")
+    if m.get("kind") == "food" and m.get("desc"):
+        bits.append(f"[dish: {m['desc'][:160]}]")
     return " ".join(b for b in bits if b)
 
 
@@ -36,25 +40,41 @@ def script(day, ms, variant="full", ctx=None):
     if os.path.exists(path):
         return json.load(open(path))
     ctx = ctx or {}
-    moments = "\n".join(f"m{i}: {dt.datetime.fromtimestamp(m['ts'], comic.JST):%H:%M} {m['kind']}: {_facts_for(m)}"
-                        for i, m in enumerate(ms))
-    n_lines, words = ("6-8", "70-90") if variant == "insta" else ("9-12", "130-170")
+    trip = variant == "trip"
+    moments = "\n".join(
+        (f"m{i}: Day {m.get('day_no', '?')} " if trip else f"m{i}: ")
+        + f"{dt.datetime.fromtimestamp(m['ts'], comic.JST):%H:%M} {m['kind']}: {_facts_for(m)}" for i, m in enumerate(ms))
+    n_lines, words = {"insta": ("5-6", "45-60"), "trip": ("12-16", "150-190")}.get(variant, ("9-11", "110-140"))
+    focus = (
+        "- focus on three threads, woven in naturally: HERITAGE (what a place is, its age, why it matters), FOOD (name "
+        "the dishes and what makes them local, from the dish notes), and a SUBTLE INDIA thread: at most one or two quiet "
+        "lines, ONLY where a moment carries a sourced [India link]; never force one, never lecture, phrase it as a "
+        "light aside (e.g. 'fun fact: ...')\n")
+    if trip:
+        head = (f"Write the voice-over for a 1.5-2 minute reel of a couple's whole trip in Japan SO FAR: day 1 to day "
+                f"{ctx.get('day_no', '')}, {ctx.get('km', '?')} km in total, through {ctx.get('cities', 'Japan')}. "
+                f"The route is drawn as one continuous journey and the best moments of each day appear along it.\n"
+                f"It must feel like ONE story with an arc (arrival, settling in, deepening), not a list of days: link "
+                f"moments to each other, let food and the India thread recur as motifs across days.\n"
+                f"At the end the reel says the whole route looks like: \"{ctx.get('shape', '')}\".\n\n")
+    else:
+        head = (f"Write the voice-over for a {'30-45 second Instagram reel' if variant == 'insta' else 'one-minute travel reel'} "
+                f"of one day of a couple's trip in Japan. Day {ctx.get('day_no', '')} in {ctx.get('city', 'Japan')}, "
+                f"{ctx.get('date', '')}. Comic title of the day: \"{ctx.get('title', '')}\". Distance: {ctx.get('km', '?')} km. "
+                f"At the end the reel says the route looked like: \"{ctx.get('shape', '')}\".\n\n")
     prompt = (
-        f"Write the voice-over for a {'30-45 second Instagram reel' if variant == 'insta' else 'one-minute travel reel'} "
-        f"of one day of a couple's trip in Japan. Day {ctx.get('day_no', '')} in {ctx.get('city', 'Japan')}, "
-        f"{ctx.get('date', '')}. Comic title of the day: \"{ctx.get('title', '')}\". Distance: {ctx.get('km', '?')} km. "
-        f"At the end the reel says the route looked like: \"{ctx.get('shape', '')}\".\n\n"
-        f"The moments, in order:\n{moments}\n\n"
+        head + f"The moments, in order:\n{moments}\n\n"
         f"Return JSON: {{\"lines\": [{{\"anchor\": \"open\" or a moment id like \"m3\" or \"end\", "
         f"\"text\": what the voice says (numbers and Japanese names written so an English voice reads them well), "
         f"\"caption\": the same line as on-screen text, with digits and normal spelling (e.g. 1345, 29.3 km, Tenryū-ji)}}]}}\n"
-        f"- {n_lines} lines, {words} words in total; each line max 14 words (it's spoken over a 1-3 second moment)\n"
-        f"- first line anchored to \"open\": a hook that names the place (it plays over a zoom from space)\n"
+        f"- {n_lines} lines, {words} words in total; each line max 12 words (the picture waits for each line)\n"
+        f"- first line anchored to \"open\": a hook (it plays over a zoom from space)\n"
         f"- anchor lines to the moments they describe, in time order; skip moments rather than cram\n"
         f"- last line anchored to \"end\" and lands the route-shape punchline\n"
+        + focus +
         f"- warm, witty, first person plural ('we'); a travel-vlog voice, not a tour guide\n"
         f"- facts only from the list above; never invent names, numbers or events\n"
-        f"- write numbers and Japanese names so an English voice reads them well; no emojis, no hashtags")
+        f"- no emojis, no hashtags")
     lines = []
     try:
         sandbox = os.path.join(HERE, "cache", "claude-empty")
@@ -88,7 +108,7 @@ def speak(text):
     if _TTS is None:
         from kokoro import KPipeline
         _TTS = KPipeline(lang_code="a", device="cpu")
-    parts = [a.numpy() if hasattr(a, "numpy") else a for _, _, a in _TTS(text, voice=VOICE, speed=1.0)]
+    parts = [a.numpy() if hasattr(a, "numpy") else a for _, _, a in _TTS(text, voice=VOICE, speed=1.08)]
     return np.concatenate(parts).astype(np.float32) if parts else np.zeros(1, np.float32)
 
 

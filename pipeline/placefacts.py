@@ -75,7 +75,10 @@ def facts(place):
             ' "fact": one striking, neutral fact for a museum label, max 90 characters,\n'
             ' "fact_source": which source it came from, e.g. "UNESCO", "Wikidata", "official website", "Wikipedia",\n'
             ' "word": {"kanji": a Japanese word a visitor meets here (e.g. 鳥居, 山門, 天守), "romaji": "...", '
-            '"meaning": "max 5 words"}}\n'
+            '"meaning": "max 5 words"},\n'
+            ' "india_link": ONLY if the sources explicitly state a connection to India or Hinduism (a deity of Indian '
+            'origin such as Benzaiten/Saraswati or Bonten/Brahma, an Indian monk, Sanskrit script, an Indian-origin '
+            'ritual): one short neutral sentence, max 110 characters; otherwise null. Never infer one yourself.}\n'
             "Never invent: if unsure, use null.")
     except Exception as e:
         print("facts failed:", place["title"], str(e)[:80])
@@ -93,8 +96,11 @@ def facts(place):
     w = r.get("word") or {}
     word = ({k: str(w.get(k, "")).strip() for k in ("kanji", "romaji", "meaning")}
             if w.get("kanji") and re.search(r"[\u3040-\u30ff\u4e00-\u9fff]", w.get("kanji", "")) else None)
+    il = (r.get("india_link") or "").strip() if isinstance(r.get("india_link"), str) else ""
+    if il and (len(il) > 140 or any(n not in alltext for n in re.findall(r"\d+", il.replace(",", "")))):
+        il = ""  # numbers must come from a source; long or speculative lines are dropped
     f.update({"kind": kind, "founded": founded, "fact": fact, "fact_source": (r.get("fact_source") or "")[:30] if fact else "",
-              "word": word})
+              "word": word, "india_link": il})
     c[key] = f
     json.dump(c, open(CACHE, "w"), ensure_ascii=False, indent=1)
     return f

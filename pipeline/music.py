@@ -187,6 +187,12 @@ def pick(day):
     return os.path.join(LIB, tracks[dt.date.fromisoformat(day).toordinal() % len(tracks)])
 
 
+def trip_track():
+    """One soundtrack for the whole trip-so-far reel: the same library track every night (the trip's theme)."""
+    import comic
+    return pick(comic.CFG["trip_start"])
+
+
 if __name__ == "__main__":
     if sys.argv[1] == "daily":
         daily(sys.argv[2])

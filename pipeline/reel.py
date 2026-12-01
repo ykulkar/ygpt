@@ -23,7 +23,7 @@ FF = imageio_ffmpeg.get_ffmpeg_exe()
 W, H, FPS = 1080, 1920, 30
 FOOD = os.path.expanduser("~/foodmap/data")
 HOLD, POP = 1.6, 0.25  # seconds paused per moment; pop-in time
-JA = {"Tokyo": "東京", "Kyoto": "京都", "Osaka": "大阪", "Nara": "奈良", "Hakone": "箱根", "Yokohama": "横浜",
+JA = {"Japan": "日本", "Tokyo": "東京", "Kyoto": "京都", "Osaka": "大阪", "Nara": "奈良", "Hakone": "箱根", "Yokohama": "横浜",
       "Kamakura": "鎌倉", "Nikko": "日光", "Hiroshima": "広島", "Kanazawa": "金沢", "Narita": "成田",
       "Fujikawaguchiko": "富士河口湖", "Kawaguchiko": "河口湖", "Fujiyoshida": "富士吉田", "Takayama": "高山",
       "Nagoya": "名古屋", "Kobe": "神戸", "Sapporo": "札幌", "Fukuoka": "福岡", "Tomisato": "富里", "Chiba": "千葉"}
@@ -97,7 +97,7 @@ def header_time(a, year_month):
     if GLYPHS is None:
         import pickle
         GLYPHS = pickle.load(open(os.path.join(HERE, "assets", "dawarich_glyphs.pkl"), "rb"))
-    m = a[38:72, 30:500].max(2) > 150
+    m = a[38:72, 30:500].min(2) > 150  # white digits only: coloured roads/trail crossing the header don't count
     cols, cells, x = m.any(0), [], 0
     while x < len(cols):
         if cols[x]:
@@ -119,7 +119,10 @@ def header_time(a, year_month):
     if "?" in txt or txt[4] != ":":
         return None
     try:
-        return dt.datetime(year_month[0], year_month[1], int(txt[:2]), int(txt[2:4]), int(txt[5:7]), tzinfo=JST).timestamp()
+        y, mo, dd = year_month[0], year_month[1], int(txt[:2])
+        if len(year_month) > 2 and dd < year_month[2]:  # day number went down: the export crossed into next month
+            y, mo = (y + 1, 1) if mo == 12 else (y, mo + 1)
+        return dt.datetime(y, mo, dd, int(txt[2:4]), int(txt[5:7]), tzinfo=JST).timestamp()
     except ValueError:
         return None
 
@@ -257,11 +260,11 @@ def city_of(ll):
 
 
 # ------------------------------------------------------------------ moments
-def moments(day):
+def moments(day, motion=True):
     out = []
     c = sqlite3.connect(f"file:{FOOD}/food.db?mode=ro", uri=True)
-    for taken, name, rest, photo, lat, lon, hood in c.execute(
-            "select taken_at,name_en,restaurant,photo,lat,lon,neighbourhood from dishes "
+    for taken, name, rest, photo, lat, lon, hood, desc in c.execute(
+            "select taken_at,name_en,restaurant,photo,lat,lon,neighbourhood,description from dishes "
             "where taken_at like ? and status!='error' order by taken_at", (day + "%",)):
         p = os.path.join(FOOD, "photos", photo or "")
         if os.path.exists(p):
@@ -271,7 +274,7 @@ def moments(day):
             ts = dt.datetime.fromisoformat(taken).timestamp()
             out.append({"ts": ts, "img": Image.open(p), "kind": "food",
                         "title": name, "where": rest_en or hood or "", "ll": (lat, lon) if lat else None,
-                        "pin": rest_en or hood or "", "motion_at": ts})
+                        "pin": rest_en or hood or "", "motion_at": ts, "desc": (desc or "")[:200]})
     hl = os.path.join(HERE, "out", "highlights.json")
     if os.path.exists(hl):
         import distill
@@ -321,8 +324,41 @@ def moments(day):
                 m["facts"] = seen[k]
     except Exception as e:
         print("place facts unavailable:", str(e)[:100])
-    for m in keep:  # living photos: the phone's own motion clip, else an AI-animated one if made (living.py)
-        if m["kind"] == "clip":
+    if motion:
+        load_motion(keep)
+    print("living photos:", sum(1 for m in keep if m.get("motion")), "| real clips:", sum(m["kind"] == "clip" for m in keep))
+    return keep
+
+
+def trip_moments(days):
+    """The trip so far: the best few moments of each day (a heritage place, preferring one with an India link; a
+    dish with its story; a clip or another photo), tagged with their day number, then their living photos."""
+    sel = []
+    for n, d in enumerate(days, 1):
+        try:
+            ms = moments(d, motion=False)
+        except Exception as e:
+            print("trip: no moments for", d, str(e)[:80])
+            continue
+        for m in ms:
+            m["day_no"] = n
+        her = [m for m in ms if m["kind"] in ("photo", "clip") and (m.get("facts") or {}).get("founded")]
+        her.sort(key=lambda m: (not (m.get("facts") or {}).get("india_link"), m["facts"]["founded"]))
+        food = sorted((m for m in ms if m["kind"] == "food"), key=lambda m: -len(m.get("desc") or ""))
+        pick_ = her[:1] + food[:1]
+        rest = [m for m in ms if m not in pick_ and m["kind"] in ("clip", "photo")]
+        rest.sort(key=lambda m: m["kind"] != "clip")
+        pick_ += rest[:3 - len(pick_)]
+        sel += sorted(pick_, key=lambda m: m["ts"])
+    load_motion(sel)
+    return sel
+
+
+def load_motion(keep):
+    """Living photos: the phone's own motion clip, else an AI-animated one if made (living.py)."""
+    import clips
+    for m in keep:
+        if m["kind"] == "clip" or m.get("motion"):
             continue
         path = None
         try:
@@ -339,8 +375,6 @@ def moments(day):
                     m["motion"] = fr
             except Exception:
                 pass
-    print("living photos:", sum(1 for m in keep if m.get("motion")), "| real clips:", sum(m["kind"] == "clip" for m in keep))
-    return keep
 
 
 # ------------------------------------------------------------------ drawing
@@ -536,8 +570,9 @@ def draw_stamps(fr, stamps, now_i):
                                 int(max(130, min(1650 - im.height, y - im.height / 2)))))
 
 
-def stamp_page(stamps, day):
-    """The day's page of the stamp book: today's stamps, the oldest place, and the word of the day."""
+def stamp_page(stamps, day, trip=False):
+    """The day's page of the stamp book: today's stamps, the oldest place, and the word of the day.
+    trip=True: the whole book so far, up to 12 seals and every word collected (none is used up)."""
     page = Image.new("RGBA", (W, H), (240, 231, 210, 255))
     tex = np.random.default_rng(3).normal(0, 1, (H // 4, W // 4)).astype(np.float32)
     tex = np.asarray(Image.fromarray(((tex * 6) + 128).clip(0, 255).astype(np.uint8)).resize((W, H), Image.BICUBIC))
@@ -546,33 +581,48 @@ def stamp_page(stamps, day):
     paper = Image.fromarray(arr.clip(0, 255).astype(np.uint8))
     page = Image.new("RGBA", (W, H), (0, 0, 0, 0))  # content drawn on a clear layer, then centred on the paper
     d = ImageDraw.Draw(page)
-    d.text((W / 2, 200), "今日の御朱印", font=ImageFont.truetype(SERIF_JP, 76, index=0), fill=(35, 28, 24), anchor="mm")
-    d.text((W / 2, 275), "today's stamps", font=F(36, "Regular"), fill=(110, 96, 86), anchor="mm")
-    sts = stamps[:6]
-    per_row = 3 if len(sts) > 4 else max(1, len(sts))
-    sz = 230 if per_row <= 3 else 200
+    d.text((W / 2, 200), "旅の御朱印" if trip else "今日の御朱印", font=ImageFont.truetype(SERIF_JP, 76, index=0),
+           fill=(35, 28, 24), anchor="mm")
+    d.text((W / 2, 275), "the stamp book so far" if trip else "today's stamps", font=F(36, "Regular"),
+           fill=(110, 96, 86), anchor="mm")
+    sts = stamps[:12] if trip else stamps[:6]
+    per_row = 4 if len(sts) > 9 else 3 if len(sts) > 4 else max(1, len(sts))
+    sz = 170 if per_row == 4 else 230
     for i, st_ in enumerate(sts):
         r, c = divmod(i, per_row)
         n_in_row = min(per_row, len(sts) - r * per_row)
         x = W / 2 + (c - (n_in_row - 1) / 2) * (sz + 70)
-        y = 470 + r * (sz + 120)
+        y = 470 + r * (sz + (100 if trip else 120))
         im = seal(st_["facts"]["name_ja"], sz, seed=i).rotate(st_["rot"], expand=True, resample=Image.BICUBIC)
         page.alpha_composite(im, (int(x - im.width / 2), int(y - im.height / 2)))
         nm, fn = fit_text(d, st_["facts"]["title"], 26, sz + 60, "Regular")
         d.text((x, y + sz / 2 + 34), nm, font=fn, fill=(70, 60, 52), anchor="mm")
-    y = 470 + ((len(sts) - 1) // per_row) * (sz + 120) + sz / 2 + 120
+    y = 470 + ((len(sts) - 1) // per_row) * (sz + (100 if trip else 120)) + sz / 2 + 120
     old = [s_ for s_ in sts if s_["facts"].get("founded") and s_["facts"]["founded"] < 1900
            and s_["facts"].get("kind") in ("shrine", "temple", "castle", "garden", "museum")]  # historic places only
     if old:
         o = min(old, key=lambda s_: s_["facts"]["founded"])["facts"]
         yrs = int(day[:4]) - o["founded"]
         d.line([(160, y - 40), (W - 160, y - 40)], fill=(150, 38, 30), width=2)
-        d.text((W / 2, y + 10), "oldest place today", font=F(30, "Regular"), fill=(110, 96, 86), anchor="mm")
+        d.text((W / 2, y + 10), "oldest place so far" if trip else "oldest place today", font=F(30, "Regular"), fill=(110, 96, 86), anchor="mm")
         t, ft = fit_text(d, f"{o['title']} · founded {o['founded']}", 40, W - 140)
         d.text((W / 2, y + 62), t, font=ft, fill=(35, 28, 24), anchor="mm")
         d.text((W / 2, y + 112), f"{yrs:,} years ago", font=F(34, "Bold"), fill=(150, 38, 30), anchor="mm")
         y += 190
-    word = word_of_day(sts, day)
+    if trip:
+        _, used = _cache("words_used.json")
+        ws = [k for k, v in sorted(used.items(), key=lambda kv: kv[1]) if v <= day]
+        if ws:
+            d.line([(160, y - 30), (W - 160, y - 30)], fill=(150, 38, 30), width=2)
+            d.text((W / 2, y + 20), "words we collected · 集めた言葉", font=F(30, "Regular"), fill=(110, 96, 86), anchor="mm")
+            fj = ImageFont.truetype(SERIF_JP, 96 if len(ws) <= 5 else 72, index=0)
+            for i, k in enumerate(ws[:10]):
+                r, c = divmod(i, 5)
+                n_ = min(5, len(ws[:10]) - r * 5)
+                d.text((W / 2 + (c - (n_ - 1) / 2) * 180, y + 120 + r * 130), k, font=fj, fill=(35, 28, 24), anchor="mm")
+        word = None
+    else:
+        word = word_of_day(sts, day)
     if word:
         d.line([(160, y - 30), (W - 160, y - 30)], fill=(150, 38, 30), width=2)
         d.text((W / 2, y + 20), "word of the day · 今日の言葉", font=F(30, "Regular"), fill=(110, 96, 86), anchor="mm")
@@ -1067,10 +1117,14 @@ def tally(fr, ms, k, color="white"):
 
 
 # ------------------------------------------------------------------ build
-def projection(src, ym, day):
-    """Fit screen x,y <- (lon, mercator lat) from where the marker is at each header time (overview camera is fixed)."""
-    nxt = (dt.date.fromisoformat(day) + dt.timedelta(days=1)).isoformat()
-    pts = comic.trail(day) + comic.trail(nxt)[:200]
+def projection(src, ym, day, days=None):
+    """Fit screen x,y <- (lon, mercator lat) from where the marker is at each header time (overview camera is fixed).
+    days: several days for the trip-so-far reel."""
+    if days:
+        pts = [p for d_ in days for p in comic.trail(d_)]
+    else:
+        nxt = (dt.date.fromisoformat(day) + dt.timedelta(days=1)).isoformat()
+        pts = comic.trail(day) + comic.trail(nxt)[:200]
     if len(pts) < 5:
         return None
     ts = np.array([p[0] for p in pts], float)
@@ -1125,20 +1179,29 @@ def make(day, src=None, out=None, send=False, style=None, variant="full"):
     Both open from space, carry a narrated voice-over with captions, and blend it with music and clip sound."""
     import styles
     insta = variant == "insta"
-    HOLD_ = 0.9 if insta else HOLD
+    trip = variant == "trip"  # the trip so far: one journey from day 1 to `day`
+    HOLD_ = 0.9 if insta else 1.1 if trip else HOLD
+    t0_day = comic.CFG["trip_start"]
+    days = [(dt.date.fromisoformat(t0_day) + dt.timedelta(days=i)).isoformat()
+            for i in range((dt.date.fromisoformat(day) - dt.date.fromisoformat(t0_day)).days + 1)] if trip else None
     style = style or comic.CFG.get("reel_style", "teamlab")
     look = styles.STYLES.get(style, styles.TeamLab).look
     global ACCENT
     h = look["track_color"].lstrip("#")
     ACCENT = np.array([int(h[i:i + 2], 16) for i in (0, 2, 4)])
-    out = out or os.path.join(HERE, "out", (f"{day}-reel" if style == comic.CFG.get("reel_style", "teamlab")
-                                            else f"{day}-reel-{style}") + ("-insta" if insta else "") + ".mp4")
+    out = out or os.path.join(HERE, "out", f"trip-{day}.mp4" if trip else
+                              (f"{day}-reel" if style == comic.CFG.get("reel_style", "teamlab") else f"{day}-reel-{style}")
+                              + ("-insta" if insta else "") + ".mp4")
+    if not src and trip:  # one route from the first day (after landing) to the end of `day`, a bit longer on screen
+        import dawarich_video
+        src = dawarich_video.export(day, os.path.join(HERE, "cache", f"route-trip-{day}-{style}.mp4"),
+                                    start=ground_start(t0_day), look=dict(look, duration_sec="40"))
     if not src:
         import dawarich_video
         src = dawarich_video.export(day, os.path.join(HERE, "cache", f"route-{day}{'' if style == 'teamlab' else '-' + style}.mp4"),
                                     start=ground_start(day), look=dict(look))
-    ms = moments(day)
-    ym = (int(day[:4]), int(day[5:7]))
+    ms = trip_moments(days) if trip else moments(day)
+    ym = (int(t0_day[:4]), int(t0_day[5:7]), int(t0_day[8:10])) if trip else (int(day[:4]), int(day[5:7]))
     day_no = (dt.date.fromisoformat(day) - dt.date.fromisoformat(comic.CFG["trip_start"])).days + 1
     print(f"{len(ms)} moments:", ", ".join(f"{dt.datetime.fromtimestamp(m['ts'], JST):%H:%M} {m['pin']}" for m in ms))
     # some looks hide the clock/marker (white roads under the digits): read them from the standard export of the
@@ -1148,17 +1211,18 @@ def make(day, src=None, out=None, send=False, style=None, variant="full"):
     clock_src = src
     if st_cls.needs_ref:
         import dawarich_video
-        clock_src = os.path.join(HERE, "cache", f"route-{day}.mp4")
+        clock_src = os.path.join(HERE, "cache", f"route-trip-{day}.mp4" if trip else f"route-{day}.mp4")
         if not os.path.exists(clock_src):
-            dawarich_video.export(day, clock_src, start=ground_start(day), look=dict(styles.TeamLab.look))
+            dawarich_video.export(day, clock_src, start=ground_start(t0_day if trip else day),
+                                  look=dict(styles.TeamLab.look, **({"duration_sec": "40"} if trip else {})))
         own = ACCENT
         h2 = styles.TeamLab.look["track_color"].lstrip("#")
         ACCENT = np.array([int(h2[i:i + 2], 16) for i in (0, 2, 4)])
         refdata = [(progress(a_), header_time(a_, ym), marker(a_)) for a_ in frames(clock_src)]
-        proj = projection(clock_src, ym, day)
+        proj = projection(clock_src, ym, day, days)
         ACCENT = own
     else:
-        proj = projection(src, ym, day)
+        proj = projection(src, ym, day, days)
     pins = []
     # intro facts
     script = {}
@@ -1167,10 +1231,12 @@ def make(day, src=None, out=None, send=False, style=None, variant="full"):
     except (OSError, ValueError):
         pass
     lls = [m["ll"] for m in ms if m["ll"]]
-    city = city_of(lls[len(lls) // 2]) if lls else ""
+    city = "Japan" if trip else (city_of(lls[len(lls) // 2]) if lls else "")
     temps = [p["weather"]["temp"] for p in script.get("panels", []) if p.get("weather")]
     conds = [p["weather"]["cond"] for p in script.get("panels", []) if p.get("weather")]
-    weather = (f"{min(temps)}–{max(temps)}°C · {max(set(conds), key=conds.count)}" if temps else "")
+    weather = "" if trip else (f"{min(temps)}–{max(temps)}°C · {max(set(conds), key=conds.count)}" if temps else "")
+    if trip:
+        script = {"title": f"The trip so far · {len(days)} days"}
     st = styles.get(style, day, day_no, {"city": city, "title": script.get("title", "")})
     if insta:  # the best few: up to 2 clips, then photos/dishes with place facts first, spread through the day
         clips_ = [m for m in ms if m["kind"] == "clip"][:2]
@@ -1180,9 +1246,19 @@ def make(day, src=None, out=None, send=False, style=None, variant="full"):
     voiced = []
     try:
         import narration
-        km = comic.stats(comic.trail(day))[0] if comic.trail(day) else ""
-        shp = _shape_early(src, day)
+        if trip:
+            km = round(sum(comic.stats(comic.trail(d_))[0] for d_ in days if comic.trail(d_)), 1)
+            cities = []
+            for m_ in ms:
+                if m_.get("ll"):
+                    c_ = city_of(m_["ll"])
+                    if c_ and c_ not in cities:
+                        cities.append(c_)
+        else:
+            km = comic.stats(comic.trail(day))[0] if comic.trail(day) else ""
+        shp = _shape_early(src, f"trip-{day}" if trip else day)
         lines = narration.script(day, ms, variant, {"day_no": day_no, "city": city, "title": script.get("title", ""),
+                                                    "cities": ", ".join(cities) if trip else "",
                                                     "date": dt.date.fromisoformat(day).strftime("%A %d %B"),
                                                     "km": km, "shape": shp})
         voiced = narration.voice(lines)
@@ -1212,6 +1288,7 @@ def make(day, src=None, out=None, send=False, style=None, variant="full"):
                 nstate["free"] = t0 + v["secs"]
                 placed.append((t0, v["audio"]))
                 captions.append((t0, t0 + v["secs"], v.get("caption") or v["text"]))
+        return max(0.0, nstate["free"] - count[0] / FPS)
 
     def put(im):
         t = count[0] / FPS
@@ -1262,6 +1339,9 @@ def make(day, src=None, out=None, send=False, style=None, variant="full"):
             for k_, fr in enumerate(intro_frames):
                 if earth is not None and k_ < 12:  # cross-fade from the landing view into the title card
                     fr = Image.blend(Image.fromarray(earth[-1]).convert("RGBA"), fr.convert("RGBA"), (k_ + 1) / 12)
+                if k_ == len(intro_frames) - 12:  # before the title fades into the map, wait for the hook line
+                    while count[0] / FPS < nstate["free"] - 0.3:
+                        put(fr)
                 put(fr)
             started = True
         f = rd[0] if rd else progress(a)
@@ -1292,15 +1372,16 @@ def make(day, src=None, out=None, send=False, style=None, variant="full"):
                     for c in cards:  # photos make way for the video
                         if c.exiting is None:
                             c.exiting = count[0]
-                    narrate(f"m{j}")
+                    need = narrate(f"m{j}")
                     cc = ClipCard(m, count[0])
                     if insta:  # short clips in the Insta cut
                         cc.frames = cc.frames[:int(1.8 * FPS)]
                         cc.n = len(cc.frames)
                     audio_events.append({"at": (count[0] + cc.enter) / FPS, "path": m["clip"]["path"],
                                          "start": m["clip"]["start"], "dur": cc.n / FPS})
-                    for k in range(cc.length + 10):
-                        if k == cc.length:
+                    extra = max(0, int((need + 0.3) * FPS) - cc.length)  # hold the clip's last frame for the voice
+                    for k in range(cc.length + extra + 10):
+                        if k == cc.length + extra:
                             cc.exiting = count[0]
                         fr = base.copy()
                         fr.alpha_composite(pin_layer(pins, count[0], st.pin_icons)); draw_stamps(fr, stamps, count[0]); petals.draw(fr); st.hud(fr, {"now": now, "events": len(pins)})
@@ -1320,7 +1401,7 @@ def make(day, src=None, out=None, send=False, style=None, variant="full"):
                 for c in cards:
                     if c.retired is None:
                         c.retired = count[0]
-                narrate(f"m{j}")
+                need = narrate(f"m{j}")  # the picture stays until its line has been said
                 cards = [c for c in cards if c.exiting is None][-1:] + [Card(m, j, count[0])]
                 if proj and m["ll"]:
                     x, y = proj(*m["ll"])
@@ -1329,7 +1410,7 @@ def make(day, src=None, out=None, send=False, style=None, variant="full"):
                                      "at": count[0]})
                         add_stamp(m, x, y)
                         petals.emit(x, y, n=45, burst=True, **({"points": PTS[m["kind"]]} if st.name == "arcade" else {}))
-                for k in range(int(HOLD_ * FPS)):
+                for k in range(int(max(HOLD_, need + 0.3) * FPS)):
                     fr = base.copy()
                     fr.alpha_composite(pin_layer(pins, count[0], st.pin_icons)); draw_stamps(fr, stamps, count[0]); petals.draw(fr); st.hud(fr, {"now": now, "events": len(pins)})
                     for c in cards:
@@ -1348,14 +1429,14 @@ def make(day, src=None, out=None, send=False, style=None, variant="full"):
             put(fr)
             if a_summary is not None:
                 if shape is None:
-                    shape = route_shape(a_summary, day) or ""
+                    shape = route_shape(a_summary, f"trip-{day}" if trip else day) or ""
                 narrate("end")
                 fr = st.outro(tally(a_summary, ms, summary_k, st.text), summary_k, {"ms": ms, "shape": shape})
                 summary_k += 1
                 put(fr)
         else:
             if shape is None:
-                shape = route_shape(base, day) or ""
+                shape = route_shape(base, f"trip-{day}" if trip else day) or ""
             narrate("end")
             fr = st.outro(tally(base, ms, summary_k, st.text), summary_k, {"ms": ms, "shape": shape})  # + tally
             summary_k += 1
@@ -1363,7 +1444,7 @@ def make(day, src=None, out=None, send=False, style=None, variant="full"):
         last = fr
     # closing: hold the summary card a moment, then fade out (the comic is its own 07:00 notification)
     if last is not None and stamps:  # today's page of the stamp book: stamps, oldest place, word of the day
-        pg = stamp_page(stamps, day)
+        pg = stamp_page(stamps, day, trip=trip)
         nstate["cap_y"] = 1600  # the stamp page fills the middle: captions go to its empty bottom
         for k in range(int(0.6 * FPS)):
             put(Image.blend(last.convert("RGBA"), pg, smooth(k / (0.6 * FPS))))
@@ -1384,6 +1465,11 @@ def make(day, src=None, out=None, send=False, style=None, variant="full"):
     import music
     daily_track = os.path.join(HERE, "music", f"day-{day}.wav")  # a new soundtrack made for this day (music.daily)
     track = (daily_track if os.path.exists(daily_track) else None) or st.music() or music.pick(day)
+    if trip:
+        try:
+            track = music.trip_track() or track
+        except Exception as e:
+            print("trip music unavailable:", str(e)[:80])
     narr_path = None
     if placed:
         import narration
@@ -1427,11 +1513,20 @@ def make(day, src=None, out=None, send=False, style=None, variant="full"):
             os.remove(narr_path)
     else:
         os.replace(tmp, out)
-    print(f"saved {out} ({secs:.1f}s, music: {os.path.basename(track) if track else 'none'})")
+    if os.path.getsize(out) > 24e6:  # keep under the phone-delivery limit: re-encode the video to a size budget
+        kbps = int(23e6 * 8 / secs / 1000) - 220
+        shrunk = out + ".fit.mp4"
+        subprocess.run([FF, "-loglevel", "error", "-y", "-i", out, "-c:v", "libx264", "-b:v", f"{kbps}k",
+                        "-maxrate", f"{kbps}k", "-bufsize", f"{2 * kbps}k", "-preset", "slow", "-c:a", "copy",
+                        "-movflags", "+faststart", shrunk], check=True)
+        os.replace(shrunk, out)
+    print(f"saved {out} ({secs:.1f}s, {os.path.getsize(out) / 1e6:.1f} MB, music: {os.path.basename(track) if track else 'none'})")
     if send:
-        comic.ntfy_put(out, f"{'📱 Day ' + str(day_no) + ' Insta reel' if insta else '🎬 Day ' + str(day_no) + ' reel'}" + (f": {city}" if city else ""),
+        comic.ntfy_put(out, (f"🌏 The trip so far: days 1–{day_no}" if trip else
+                             f"{'📱 Day ' + str(day_no) + ' Insta reel' if insta else '🎬 Day ' + str(day_no) + ' reel'}"
+                             + (f": {city}" if city else "")),
                        script.get("title", "Your day on the map"), tags="movie_camera",
-                       at=str(int(comic.deliver_at()) + (960 if insta else 900)) if comic.deliver_at() else None)  # 07:15/07:16
+                       at=str(int(comic.deliver_at()) + (1200 if trip else 960 if insta else 900)) if comic.deliver_at() else None)  # 07:15 / 07:20
     return out
 
 
@@ -1443,6 +1538,6 @@ if __name__ == "__main__":
     ap.add_argument("--out")
     ap.add_argument("--send", action="store_true")
     ap.add_argument("--style")
-    ap.add_argument("--variant", default="full", choices=["full", "insta"])
+    ap.add_argument("--variant", default="full", choices=["full", "insta", "trip"])
     a = ap.parse_args()
     make(a.day, a.video, a.out, a.send, a.style, a.variant)

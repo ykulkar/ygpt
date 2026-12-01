@@ -1230,13 +1230,11 @@ def main():
                                     f"reel.make({day!r}, send=True)"], cwd=HERE, timeout=3600)
                 if r.returncode != 0:
                     raise RuntimeError(f"reel process exited {r.returncode}")
-                # the ~40 s Instagram cut, from the same route export (07:16)
-                route = os.path.join(HERE, "cache", f"route-{day}-{CFG.get('reel_style', 'ink')}.mp4")
+                # the trip so far: one route from day 1 to today, the best moments of each day (07:20)
                 r2 = subprocess.run([sys.executable, "-c", f"import sys; sys.path.insert(0, {HERE!r}); import reel; "
-                                     f"reel.make({day!r}, src={route!r} if __import__('os').path.exists({route!r}) else None, "
-                                     f"send=True, variant='insta')"], cwd=HERE, timeout=3600)
+                                     f"reel.make({day!r}, send=True, variant='trip')"], cwd=HERE, timeout=5400)
                 if r2.returncode != 0:
-                    print("insta reel failed (the full reel was sent)", flush=True)
+                    print("trip reel failed (the day reel was sent)", flush=True)
                 break
             except Exception as e:
                 import traceback

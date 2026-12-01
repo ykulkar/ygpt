@@ -38,7 +38,7 @@ def _export(day, out, theme=None, mode="fog", start=None, look=None, timeout_s=9
     from playwright.sync_api import sync_playwright
     d0 = dt.datetime.fromisoformat(day).replace(tzinfo=JST)
     end = d0 + dt.timedelta(days=1) - dt.timedelta(seconds=1)
-    start = max(start, d0) if start else d0
+    start = start or d0  # may be earlier than the day: the trip-so-far export spans from the first day
     email, pw = creds()
     with sync_playwright() as p:
         b = p.chromium.launch(channel="chrome", headless=True,
