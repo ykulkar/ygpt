@@ -44,14 +44,14 @@ def script(day, ms, variant="full", ctx=None):
     moments = "\n".join(
         (f"m{i}: Day {m.get('day_no', '?')} " if trip else f"m{i}: ")
         + f"{dt.datetime.fromtimestamp(m['ts'], comic.JST):%H:%M} {m['kind']}: {_facts_for(m)}" for i, m in enumerate(ms))
-    n_lines, words = {"insta": ("5-6", "45-60"), "trip": ("12-16", "150-190")}.get(variant, ("9-11", "110-140"))
+    n_lines, words = {"insta": ("5-6", "45-60"), "trip": ("10-12", "110-140")}.get(variant, ("9-11", "110-140"))
     focus = (
         "- focus on three threads, woven in naturally: HERITAGE (what a place is, its age, why it matters), FOOD (name "
         "the dishes and what makes them local, from the dish notes), and a SUBTLE INDIA thread: at most one or two quiet "
         "lines, ONLY where a moment carries a sourced [India link]; never force one, never lecture, phrase it as a "
         "light aside (e.g. 'fun fact: ...')\n")
     if trip:
-        head = (f"Write the voice-over for a 1.5-2 minute reel of a couple's whole trip in Japan SO FAR: day 1 to day "
+        head = (f"Write the voice-over for a 90-second reel of a couple's whole trip in Japan SO FAR: day 1 to day "
                 f"{ctx.get('day_no', '')}, {ctx.get('km', '?')} km in total, through {ctx.get('cities', 'Japan')}. "
                 f"The route is drawn as one continuous journey and the best moments of each day appear along it.\n"
                 f"It must feel like ONE story with an arc (arrival, settling in, deepening), not a list of days: link "
@@ -74,6 +74,7 @@ def script(day, ms, variant="full", ctx=None):
         + focus +
         f"- warm, witty, first person plural ('we'); a travel-vlog voice, not a tour guide\n"
         f"- facts only from the list above; never invent names, numbers or events\n"
+        f"- never say exact distances or decimals; mention distance at most once, rounded and casual\n"
         f"- no emojis, no hashtags")
     lines = []
     try:

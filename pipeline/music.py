@@ -99,23 +99,23 @@ def gaps(a, sr):
     return [k for k, x in enumerate(r) if x < 0.3 * med]
 
 
-PALETTES = [  # rotated by day so consecutive days never share instruments
-    "koto and shakuhachi with soft wooden percussion",
-    "shamisen and taiko drums with a gentle string section",
-    "biwa lute and koto with temple bells and light hand drums",
-    "shakuhachi flute over warm piano and soft rain-like chimes",
-    "koto arpeggios with a lo-fi beat and soft vinyl texture",
-    "shamisen with acoustic guitar and light shaker, folk feel",
-    "koto, harp and soft strings, cinematic and gentle",
+PALETTES = [  # rotated by day so consecutive days never share instruments; every one has a real groove
+    "koto riff over punchy taiko and a funky bass groove",
+    "fast shamisen licks with driving taiko drums and claps",
+    "koto and plucked synth over a bouncy hip hop beat with deep bass",
+    "shakuhachi hook over upbeat city pop drums and slap bass",
+    "koto arpeggios over a punchy lo-fi house beat, four on the floor",
+    "shamisen and acoustic guitar strumming with stomps, claps and tambourine",
+    "koto and strings over an energetic cinematic drum groove",
 ]
 CITY_MOOD = {"Tokyo": "modern city energy blended with tradition", "Kyoto": "ancient temples, autumn leaves, calm",
              "Osaka": "lively street food night, playful", "Nara": "deer park, morning calm",
              "Hakone": "mountain mist and hot springs", "Fujikawaguchiko": "Mount Fuji lake, wide and open"}
 
 
-def daily(day, seconds=60):
+def daily(day, seconds=60, prompt=None, path=None, seed=None):
     """A new soundtrack for this day: music/day-<date>.wav, shaped by the city, weather and title of the day."""
-    path = os.path.join(LIB, f"day-{day}.wav")
+    path = path or os.path.join(LIB, f"day-{day}.wav")
     if os.path.exists(path):
         return path
     import datetime as dt
@@ -142,9 +142,10 @@ def daily(day, seconds=60):
     mood = ["rainy and reflective" if ctx.get("rain") else "bright and hopeful",
             CITY_MOOD.get(ctx.get("city", ""), "Japanese travel"),
             "evening glow" if ctx.get("night") else "daytime"]
-    tempo = 72 + (n * 7) % 40
-    prompt = (f"traditional Japanese instrumental travel music, {PALETTES[n % len(PALETTES)]}, {', '.join(mood)}, "
-              f"inspired by '{ctx.get('title', '')}', melodic and warm, {tempo} bpm")
+    tempo = 98 + (n * 7) % 26
+    prompt = prompt or (f"upbeat Japanese-flavoured instrumental travel montage music, {PALETTES[n % len(PALETTES)]}, "
+              f"{', '.join(mood)}, catchy memorable melodic hook, crisp punchy drums, energetic and joyful, "
+              f"modern production, {tempo} bpm")
     import torch, wave
     from transformers import AutoProcessor, MusicgenForConditionalGeneration
     import comic
@@ -152,7 +153,7 @@ def daily(day, seconds=60):
     proc = AutoProcessor.from_pretrained(MODEL)
     model = MusicgenForConditionalGeneration.from_pretrained(MODEL, torch_dtype=torch.float16).to("cuda")
     sr = model.config.audio_encoder.sampling_rate
-    torch.manual_seed(n)
+    torch.manual_seed(seed if seed is not None else n)
     for attempt in range(4):  # keep a take with no silent gaps
         inp = proc(text=[prompt], padding=True, return_tensors="pt").to("cuda")
         with torch.no_grad():
@@ -170,7 +171,7 @@ def daily(day, seconds=60):
         meta = json.load(open(meta_p))
     except (OSError, ValueError):
         meta = {}
-    meta[day] = {"prompt": prompt, "seconds": round(len(a) / sr, 1)}
+    meta[day if path.endswith(f"day-{day}.wav") else os.path.basename(path)] = {"prompt": prompt, "seconds": round(len(a) / sr, 1)}
     json.dump(meta, open(meta_p, "w"), indent=1, ensure_ascii=False)
     del model
     torch.cuda.empty_cache()
@@ -188,9 +189,15 @@ def pick(day):
 
 
 def trip_track():
-    """One soundtrack for the whole trip-so-far reel: the same library track every night (the trip's theme)."""
+    """The trip's own theme song, made once and used every night: big, joyful, with a hook."""
     import comic
-    return pick(comic.CFG["trip_start"])
+    path = os.path.join(LIB, "trip-theme.wav")
+    if not os.path.exists(path):
+        daily(comic.CFG["trip_start"], seconds=60, path=path, seed=7, prompt=(
+            "joyful anthemic Japanese travel adventure theme, koto and shamisen hook over driving taiko drums, "
+            "funky bass and bright strings, uplifting chord progression, catchy memorable melody, crisp punchy "
+            "modern production, energetic montage, 118 bpm"))
+    return path
 
 
 if __name__ == "__main__":
