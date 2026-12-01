@@ -1302,8 +1302,8 @@ def make(day, src=None, out=None, send=False, style=None, variant="full"):
 
     tmp = out + ".video.mp4"
     enc = subprocess.Popen([FF, "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W}x{H}",
-                            "-r", str(FPS), "-i", "-", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "20",
-                            "-maxrate", "2400k", "-bufsize", "4800k", "-preset", "slow", tmp], stdin=subprocess.PIPE)  # < 15 MB (ntfy limit)
+                            "-r", str(FPS), "-i", "-", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18",
+                            "-maxrate", "9000k", "-bufsize", "18000k", "-preset", "slow", tmp], stdin=subprocess.PIPE)  # sharp map detail
     count = [0]
 
     placed, captions, nstate = [], [], {"free": 0.0, "fired": set()}
@@ -1314,7 +1314,7 @@ def make(day, src=None, out=None, send=False, style=None, variant="full"):
         def _trip_lines(day_no_, city_, ja_, date_, weather_, title_):
             ls = _il(day_no_, city_, ja_, date_, weather_, title_)
             ls[0] = ("旅の記録", ls[0][1], ls[0][2])
-            ls[1] = (f"{len(days)} DAYS", ls[1][1], ls[1][2])
+            ls[1] = (f"{len(days)} DAYS", ls[1][1].font_variant(size=118), ls[1][2])  # fits inside the sun
             return ls
         st.intro_lines = _trip_lines
 
@@ -1409,12 +1409,14 @@ def make(day, src=None, out=None, send=False, style=None, variant="full"):
                 hist.append(base)
                 last_route = hist[0]  # ~0.6 s back: clear of the cross-fade into the summary card
             t = (rd[1] if rd else header_time(a, ym)) if a_summary is None else None
+            if trip and t and hasattr(st, "_seal"):  # the corner seal turns with the day chip
+                dn_ = (dt.datetime.fromtimestamp(t, JST).date() - dt.date.fromisoformat(t0_day)).days + 1
+                if dn_ != getattr(st, "day_no", None) and dn_ >= 1:
+                    st.day_no = dn_; st.seal = st._seal()
             if t and t >= now:
                 now = t  # the clock only moves forward; misread frames keep the last time
             while j < len(ms) and ms[j]["ts"] <= now + 59:  # pause on each moment the clock has reached
                 m = ms[j]
-                if trip and m.get("day_no") and m["day_no"] != getattr(st, "day_no", None) and hasattr(st, "_seal"):
-                    st.day_no = m["day_no"]; st.seal = st._seal()
                 if m["kind"] == "clip":
                     for c in cards:  # photos make way for the video
                         if c.exiting is None:
@@ -1562,8 +1564,8 @@ def make(day, src=None, out=None, send=False, style=None, variant="full"):
             os.remove(narr_path)
     else:
         os.replace(tmp, out)
-    if os.path.getsize(out) > 24e6:  # keep under the phone-delivery limit: re-encode the video to a size budget
-        kbps = int(23e6 * 8 / secs / 1000) - 220
+    if os.path.getsize(out) > 90e6:  # keep under the phone-delivery limit (ntfy: 100 MB): re-encode the video to a size budget
+        kbps = int(88e6 * 8 / secs / 1000) - 220
         shrunk = out + ".fit.mp4"
         subprocess.run([FF, "-loglevel", "error", "-y", "-i", out, "-c:v", "libx264", "-b:v", f"{kbps}k",
                         "-maxrate", f"{kbps}k", "-bufsize", f"{2 * kbps}k", "-preset", "slow", "-c:a", "copy",
