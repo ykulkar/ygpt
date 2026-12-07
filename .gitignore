@@ -20,3 +20,4 @@ state.json
 events.jsonl
 players.json
 ledger/
+film_story.py

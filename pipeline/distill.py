@@ -90,6 +90,19 @@ def collect(start, end):
     # Pixel "motion photos" come as an image + a tiny video with the same name: keep the image
     names = {a["originalFileName"].rsplit(".", 1)[0] for a in out if a["type"] == "IMAGE"}
     out = [a for a in out if not (a["type"] == "VIDEO" and a["originalFileName"].rsplit(".", 1)[0] in names)]
+    # who took it, by camera model (so a shared folder such as WhatsApp Documents can hold both phones' originals)
+    cams = {cam.lower(): who for cam, who in (CFG.get("cameras") or {}).items()}
+    kept = []
+    for a in out:
+        ex = a.get("exifInfo") or {}
+        model = (ex.get("model") or "").lower()
+        a["_owner"] = next((who for cam, who in cams.items() if cam and cam in model), a.get("_who"))
+        # a file that came via WhatsApp but from neither of our cameras is someone else's: skip it
+        from_wa = "whatsapp" in (a.get("originalPath") or "").lower()
+        if from_wa and cams and not any(cam in model for cam in cams):
+            continue
+        kept.append(a)
+    out = kept
     out.sort(key=lambda a: a["fileCreatedAt"])
     return out
 
@@ -227,7 +240,7 @@ def describe(a, roster_hint=""):
     ex0 = a.get("exifInfo") or {}
     fn = a.get("originalFileName") or ""
     trusted = bool(ex0.get("dateTimeOriginal")) and "-WA" not in fn.upper()  # WhatsApp strips the capture time
-    note.update({"asset": a["id"], "file": fn, "type": a["type"], "phone": a.get("_who"),
+    note.update({"asset": a["id"], "file": fn, "type": a["type"], "phone": a.get("_who"), "owner": a.get("_owner"),
                  "taken": a["fileCreatedAt"], "immich_names": names, "time_trusted": trusted})
     if speech:
         note["speech"] = speech["text"][:1500]

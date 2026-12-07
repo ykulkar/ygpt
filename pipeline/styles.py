@@ -93,7 +93,7 @@ class Style:
 
     def intro_lines(self, day_no, city, ja, date, weather, title):
         F = R().F
-        return [(R().day_ja(day_no), F(64, "Regular"), 560), (f"DAY {day_no}", F(190, "Black"), 700),
+        return [(R().day_ja(day_no), F(64, "Regular"), 560), (f"DAY {day_no}", F(190 if day_no < 10 else 150, "Black"), 700),
                 ((city or "").upper(), F(84, "Bold"), 860), (ja, F(56, "Regular"), 950),
                 (date, F(40, "Regular"), 1060), (weather or "", F(40, "Regular"), 1115),
                 (f"“{title}”" if title else "", F(46, "Bold"), 1260)]
@@ -457,7 +457,7 @@ class Ink(Style):
 
     def intro_lines(self, day_no, city, ja, date, weather, title):
         F = R().F
-        return [(R().day_ja(day_no), font(SERIF_JP, 70), 560), (f"DAY {day_no}", F(190, "Black"), 700),
+        return [(R().day_ja(day_no), font(SERIF_JP, 70), 560), (f"DAY {day_no}", F(190 if day_no < 10 else 150, "Black"), 700),
                 ((city or "").upper(), F(84, "Bold"), 860), (ja, font(SERIF_JP, 64), 960),
                 (date, F(40, "Regular"), 1090), (weather or "", F(40, "Regular"), 1145),
                 (f"「{title}」" if title else "", font(SERIF_JP, 46), 1280)]
@@ -476,7 +476,7 @@ class Ink(Style):
         ImageDraw.Draw(back).rounded_rectangle([90, 240, W - 90, 480], radius=60, fill=(238, 228, 206, 225))
         lay.alpha_composite(back.filter(ImageFilter.GaussianBlur(22)))
         d = ImageDraw.Draw(lay)
-        d.text((W / 2, 300), "today's route looks like", font=R().F(40, "Regular"), fill=(90, 76, 66), anchor="mm")
+        d.text((W / 2, 300), st.get("label") or "today's route looks like", font=R().F(40, "Regular"), fill=(90, 76, 66), anchor="mm")
         f = font(SERIF_JP, 92)
         while d.textlength(shape, font=f) > W - 120 and f.size > 40:
             f = f.font_variant(size=f.size - 6)

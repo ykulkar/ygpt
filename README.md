@@ -47,6 +47,11 @@ Built at 03:00 JST, delivered 07:15 JST.
   place visited, and a **word of the day** that never repeats ([`placefacts.py`](pipeline/placefacts.py))
 - A new soundtrack composed for every day (instrument palette rotates; mood from the city, weather and title)
 - Ends with Claude naming what the day's route looks like — *"today's route looks like a paper airplane"*
+- **The trip film** ([`film.py`](pipeline/film.py)): once a trip is over, hand-picked moments become one three-minute
+  story. The camera lands once per chapter and each line is spoken on the way there. Flights follow the van Wijk & Nuij
+  zoom-and-pan path, so the picture moves at one calm speed whether the next stop is a street or a city away
+  ([`routemap.py`](pipeline/routemap.py)). It closes on a page where the whole route draws itself in ink while the
+  kilometres count up. The story file stays private; [an invented one](pipeline/film_story.example.py) shows the format
 - Six visual styles: ukiyo-e ink (daily), teamLab neon, physics bubble chamber (live speed, ½mv², and your relativistic
   time dilation in picoseconds), 8-bit arcade, constellation, Material
 

@@ -306,6 +306,13 @@ def moments(day, motion=True):
     except Exception as e:
         print("real clips unavailable:", e)
     out.sort(key=lambda m: m["ts"])
+    avoid = comic.CFG.get("avoid_food_words", [])
+    if avoid:  # foods to leave out of the reels: drop dishes and photos that mention them
+        rx = re.compile("|".join(avoid), re.I)
+        before = len(out)
+        out = [m for m in out if not rx.search(" ".join(str(m.get(k) or "") for k in ("title", "where", "pin", "desc")))]
+        if len(out) < before:
+            print(f"avoided {before - len(out)} moment(s) mentioning {', '.join(avoid)}")
     keep = []
     for m in out:  # the same dish shot twice in a minute -> keep one
         if keep and m["kind"] == keep[-1]["kind"] == "food" and m["ts"] - keep[-1]["ts"] < 90:
@@ -588,7 +595,7 @@ def stamp_page(stamps, day, trip=False):
     d = ImageDraw.Draw(page)
     d.text((W / 2, 200), "旅の御朱印" if trip else "今日の御朱印", font=ImageFont.truetype(SERIF_JP, 76, index=0),
            fill=(35, 28, 24), anchor="mm")
-    d.text((W / 2, 275), "the stamp book so far" if trip else "today's stamps", font=F(36, "Regular"),
+    d.text((W / 2, 275), "our stamp book" if trip == "film" else "the stamp book so far" if trip else "today's stamps", font=F(36, "Regular"),
            fill=(110, 96, 86), anchor="mm")
     sts = stamps[:8] if trip else stamps[:6]
     per_row = 4 if len(sts) > 6 else 3 if len(sts) > 4 else max(1, len(sts))
@@ -609,7 +616,7 @@ def stamp_page(stamps, day, trip=False):
         o = min(old, key=lambda s_: s_["facts"]["founded"])["facts"]
         yrs = int(day[:4]) - o["founded"]
         d.line([(160, y - 40), (W - 160, y - 40)], fill=(150, 38, 30), width=2)
-        d.text((W / 2, y + 10), "oldest place so far" if trip else "oldest place today", font=F(30, "Regular"), fill=(110, 96, 86), anchor="mm")
+        d.text((W / 2, y + 10), "oldest place we visited" if trip == "film" else "oldest place so far" if trip else "oldest place today", font=F(30, "Regular"), fill=(110, 96, 86), anchor="mm")
         t, ft = fit_text(d, f"{o['title']} · founded {o['founded']}", 40, W - 140)
         d.text((W / 2, y + 62), t, font=ft, fill=(35, 28, 24), anchor="mm")
         d.text((W / 2, y + 112), f"{yrs:,} years ago", font=F(34, "Bold"), fill=(150, 38, 30), anchor="mm")
@@ -719,7 +726,7 @@ class Card:
         self.m, self.i, self.born = m, i, born
         self.retired = self.exiting = None
         src = ImageOps.exif_transpose(m["img"]).convert("RGB")
-        self.photo = ImageOps.fit(src, (640, 640))  # a little larger than shown, so it can zoom without blur
+        self.photo = ImageOps.fit(src, (640, 640), centering=(0.5, m.get("focus", 0.5)))  # focus: 0 top .. 1 bottom; a little larger than shown, so it can zoom without blur
         self.frame = self._frame()
         self.rot = self.TILTS[i % 4]
         f = m.get("facts")
@@ -1105,8 +1112,8 @@ def tally(fr, ms, k, color="white"):
     n_food = sum(m["kind"] == "food" for m in ms)
     n_ph = sum(m["kind"] == "photo" for m in ms)
     places = len({m["pin"] for m in ms if m["pin"]})
-    parts = [p for p in (f"🍜 {n_food} dishes" if n_food else "", f"📸 {n_ph} photos" if n_ph else "",
-                         f"📍 {places} places" if places else "") if p]
+    parts = [p for p in (f"🍜 {n_food} dish{'es' if n_food > 1 else ''}" if n_food else "", f"📸 {n_ph} photo{'s' if n_ph > 1 else ''}" if n_ph else "",
+                         f"📍 {places} place{'s' if places > 1 else ''}" if places else "") if p]
     if not parts:
         return fr
     a = smooth(k / 12)
@@ -1183,14 +1190,26 @@ def _ts_of(x):
     return x.timestamp() if hasattr(x, "timestamp") else float(x)
 
 
-def ground_start(day):
-    """After a flight (a >300 km jump between points), start the route at the landing so the map isn't all ocean."""
+def ground_span(day):
+    """(start, end) of the day's time on the ground, as unix seconds or None. A flight is a >300 km jump between points;
+    the stretch with the most points is the real day: after the landing on arrival day, before take-off going home."""
     pts = comic.trail(day)
-    start = None
-    for (t0, a), (t1, b) in zip(pts, pts[1:]):
-        if comic.km(a, b) > 300:
-            start = t1
-    return dt.datetime.fromtimestamp(start - 300, JST) if start else None
+    cuts = [0] + [i + 1 for i, ((_, a), (_, b)) in enumerate(zip(pts, pts[1:])) if comic.km(a, b) > 300] + [len(pts)]
+    if len(cuts) == 2:
+        return None, None
+    lo, hi = max(zip(cuts, cuts[1:]), key=lambda c: c[1] - c[0])
+    end = None
+    if hi < len(pts):  # flying out: drop the last few points if they're already in the air
+        k, air = hi - 1, False
+        while k > lo and comic.km(pts[k - 1][1], pts[k][1]) / max(1e-3, (pts[k][0] - pts[k - 1][0]) / 3600) > 180:
+            k, air = k - 1, True
+        end = pts[k - 1 if air and k > lo else k][0] + 1
+    return (pts[lo][0] - 300 if lo else None), end
+
+
+def ground_start(day):
+    start = ground_span(day)[0]
+    return dt.datetime.fromtimestamp(start, JST) if start else None
 
 
 def make(day, src=None, out=None, send=False, style=None, variant="full"):
@@ -1198,8 +1217,9 @@ def make(day, src=None, out=None, send=False, style=None, variant="full"):
     Both open from space, carry a narrated voice-over with captions, and blend it with music and clip sound."""
     import styles
     insta = variant == "insta"
-    trip = variant == "trip"  # the trip so far: one journey from day 1 to `day`
-    HOLD_ = 0.9 if insta else 1.1 if trip else HOLD
+    is_film = variant == "film"  # the finished trip as one hand-picked story (film.py)
+    trip = variant in ("trip", "film")  # the trip so far: one journey from day 1 to `day`
+    HOLD_ = 0.9 if insta else 2.4 if is_film else 1.1 if trip else HOLD
     t0_day = comic.CFG["trip_start"]
     days = [(dt.date.fromisoformat(t0_day) + dt.timedelta(days=i)).isoformat()
             for i in range((dt.date.fromisoformat(day) - dt.date.fromisoformat(t0_day)).days + 1)] if trip else None
@@ -1208,7 +1228,7 @@ def make(day, src=None, out=None, send=False, style=None, variant="full"):
     global ACCENT
     h = look["track_color"].lstrip("#")
     ACCENT = np.array([int(h[i:i + 2], 16) for i in (0, 2, 4)])
-    out = out or os.path.join(HERE, "out", f"trip-{day}.mp4" if trip else
+    out = out or os.path.join(HERE, "out", "japan-film.mp4" if is_film else f"trip-{day}.mp4" if trip else
                               (f"{day}-reel" if style == comic.CFG.get("reel_style", "teamlab") else f"{day}-reel-{style}")
                               + ("-insta" if insta else "") + ".mp4")
     own_map = not src and comic.CFG.get("map_engine", "routemap") == "routemap"
@@ -1222,12 +1242,20 @@ def make(day, src=None, out=None, send=False, style=None, variant="full"):
         import dawarich_video
         src = dawarich_video.export(day, os.path.join(HERE, "cache", f"route-{day}{'' if style == 'teamlab' else '-' + style}.mp4"),
                                     start=ground_start(day), look=dict(look))
-    ms = trip_moments(days) if trip else moments(day)
+    groups = film_lines = None
+    if is_film:
+        import film
+        ms, groups, film_lines = film.build()
+        import routemap  # stay a little higher at each stop: shorter flights at the same calm speed
+        routemap.ZL, routemap.DETOURS = 14.6, False
+    else:
+        ms = trip_moments(days) if trip else moments(day)
     if own_map:  # the map is drawn from GPS: exact clock and marker for every frame, pins and day chips included
         import routemap
-        src = os.path.join(HERE, "cache", f"routemap-{'trip-' if trip else ''}{day}.mp4")
+        src = os.path.join(HERE, "cache", f"routemap-{'film-' if is_film else 'trip-' if trip else ''}{day}.mp4")
+        g_end = ground_span(day)[1]  # flying home: the map stops at take-off; in-flight moments follow as the ending
         _, rmeta = routemap.for_reel(days or [day], ms, 45.0 if trip else 30.0, src,
-                                      start=_ts_of(ground_start(t0_day if trip else day)))
+                                      start=_ts_of(ground_start(t0_day if trip else day)), end=g_end, groups=groups)
     ym = (int(t0_day[:4]), int(t0_day[5:7]), int(t0_day[8:10])) if trip else (int(day[:4]), int(day[5:7]))
     day_no = (dt.date.fromisoformat(day) - dt.date.fromisoformat(comic.CFG["trip_start"])).days + 1
     print(f"{len(ms)} moments:", ", ".join(f"{dt.datetime.fromtimestamp(m['ts'], JST):%H:%M} {m['pin']}" for m in ms))
@@ -1264,9 +1292,9 @@ def make(day, src=None, out=None, send=False, style=None, variant="full"):
     city = "Japan" if trip else (city_of(lls[len(lls) // 2]) if lls else "")
     temps = [p["weather"]["temp"] for p in script.get("panels", []) if p.get("weather")]
     conds = [p["weather"]["cond"] for p in script.get("panels", []) if p.get("weather")]
-    weather = "" if trip else (f"{min(temps)}–{max(temps)}°C · {max(set(conds), key=conds.count)}" if temps else "")
+    weather = "" if trip or ground_span(day)[1] else (f"{min(temps)}–{max(temps)}°C · {max(set(conds), key=conds.count)}" if temps else "")
     if trip:
-        script = {"title": f"The trip so far · {len(days)} days"}
+        script = {"title": film.TITLE if is_film else f"The trip so far · {len(days)} days"}
     st = styles.get(style, day, day_no, {"city": city, "title": script.get("title", "")})
     if insta:  # the best few: up to 2 clips, then photos/dishes with place facts first, spread through the day
         clips_ = [m for m in ms if m["kind"] == "clip"][:2]
@@ -1286,8 +1314,8 @@ def make(day, src=None, out=None, send=False, style=None, variant="full"):
                         cities.append(c_)
         else:
             km = comic.stats(comic.trail(day))[0] if comic.trail(day) else ""
-        shp = _shape_early(src, f"trip-{day}" if trip else day)
-        lines = narration.script(day, ms, variant, {"day_no": day_no, "city": city, "title": script.get("title", ""),
+        shp = _shape_early(src, variant + "-" + day if trip else day)
+        lines = film_lines + film.ending(shp) if is_film else narration.script(day, ms, variant, {"day_no": day_no, "city": city, "title": script.get("title", ""),
                                                     "cities": ", ".join(cities) if trip else "",
                                                     "date": dt.date.fromisoformat(day).strftime("%A %d %B"),
                                                     "km": (f"about {int(round(km / 50.0) * 50)}" if trip else round(km)) if isinstance(km, (int, float)) else km,
@@ -1314,6 +1342,9 @@ def make(day, src=None, out=None, send=False, style=None, variant="full"):
         def _trip_lines(day_no_, city_, ja_, date_, weather_, title_):
             ls = _il(day_no_, city_, ja_, date_, weather_, title_)
             ls[0] = ("旅の記録", ls[0][1], ls[0][2])
+            if is_film:
+                a_, b_ = dt.date.fromisoformat(days[0]), dt.date.fromisoformat(days[-1])
+                ls[4] = (f"{a_:%d %B} – {b_:%d %B %Y}".replace("0" + str(b_.day), str(b_.day)), ls[4][1], ls[4][2])
             ls[1] = (f"{len(days)} DAYS", ls[1][1].font_variant(size=118), ls[1][2])  # fits inside the sun
             return ls
         st.intro_lines = _trip_lines
@@ -1361,6 +1392,8 @@ def make(day, src=None, out=None, send=False, style=None, variant="full"):
     hist = deque(maxlen=18)
     for fi, a in enumerate(frames(src)):
         nstate["fi"] = fi
+        if is_film and started and fi < len(rmeta) and rmeta[fi][3] is not None:
+            narrate(f"c{rmeta[fi][3]}")  # the chapter's line, as the camera takes off for it
         rd = refdata[fi] if refdata and fi < len(refdata) else None
         if not started:
             earth = None
@@ -1478,22 +1511,37 @@ def make(day, src=None, out=None, send=False, style=None, variant="full"):
             put(fr)
             if a_summary is not None:
                 if shape is None:
-                    shape = route_shape(a_summary, f"trip-{day}" if trip else day) or ""
+                    shape = route_shape(a_summary, variant + "-" + day if trip else day) or ""
                 narrate("end")
-                fr = st.outro(tally(a_summary, ms, summary_k, st.text), summary_k, {"ms": ms, "shape": shape})
+                fr = st.outro(a_summary if is_film else tally(a_summary, ms, summary_k, st.text), summary_k, {"ms": ms, "shape": shape, "label": "our trip looks like" if is_film else ""})
                 summary_k += 1
                 put(fr)
         else:
             if shape is None:
-                shape = route_shape(base, f"trip-{day}" if trip else day) or ""
+                shape = route_shape(base, variant + "-" + day if trip else day) or ""
             narrate("end")
-            fr = st.outro(tally(base, ms, summary_k, st.text), summary_k, {"ms": ms, "shape": shape})  # + tally
+            fr = st.outro(base if is_film else tally(base, ms, summary_k, st.text), summary_k, {"ms": ms, "shape": shape, "label": "our trip looks like" if is_film else ""})  # + tally
             summary_k += 1
             put(fr)
         last = fr
     # closing: hold the summary card a moment, then fade out (the comic is its own 07:00 notification)
+    if last is not None and is_film:  # the film ends on its closing page
+        while count[0] / FPS < nstate["free"] + 0.4:
+            put(last)
+        stamps = []
+        tex = np.random.default_rng(3).normal(0, 1, (H // 4, W // 4)).astype(np.float32)
+        tex = np.asarray(Image.fromarray(((tex * 6) + 128).clip(0, 255).astype(np.uint8)).resize((W, H), Image.BICUBIC))
+        paper = Image.fromarray((np.array([240, 231, 210], np.float32) * (tex[..., None] / 128.0)).clip(0, 255).astype(np.uint8)).convert("RGBA")
+        n_ = int(9 * FPS)
+        nstate["cap_y"] = 1735   # below the route drawn along the bottom
+        for k in range(n_):
+            if k == int(1.2 * FPS):
+                narrate("goodbye")
+            pg = film.goodbye_page(k, n_, paper, FPS)
+            put(Image.blend(last.convert("RGBA"), pg, smooth(k / (0.8 * FPS))) if k < 0.8 * FPS else pg)
+        last = pg
     if last is not None and stamps:  # today's page of the stamp book: stamps, oldest place, word of the day
-        pg = stamp_page(stamps, day, trip=trip)
+        pg = stamp_page(stamps, day, trip="film" if is_film else trip)
         nstate["cap_y"] = 1765 if trip else 1600  # the stamp page fills the middle: captions go to its empty bottom
         for k in range(int(0.6 * FPS)):
             put(Image.blend(last.convert("RGBA"), pg, smooth(k / (0.6 * FPS))))
@@ -1516,7 +1564,7 @@ def make(day, src=None, out=None, send=False, style=None, variant="full"):
     track = (daily_track if os.path.exists(daily_track) else None) or st.music() or music.pick(day)
     if trip:
         try:
-            track = music.trip_track() or track
+            track = film.soundtrack() if is_film else music.trip_track() or track
         except Exception as e:
             print("trip music unavailable:", str(e)[:80])
     narr_path = None
@@ -1573,7 +1621,7 @@ def make(day, src=None, out=None, send=False, style=None, variant="full"):
         os.replace(shrunk, out)
     print(f"saved {out} ({secs:.1f}s, {os.path.getsize(out) / 1e6:.1f} MB, music: {os.path.basename(track) if track else 'none'})")
     if send:
-        comic.ntfy_put(out, (f"🌏 The trip so far: days 1–{day_no}" if trip else
+        comic.ntfy_put(out, ("🎞️ Our Japan film" if is_film else f"🌏 The trip so far: days 1–{day_no}" if trip else
                              f"{'📱 Day ' + str(day_no) + ' Insta reel' if insta else '🎬 Day ' + str(day_no) + ' reel'}"
                              + (f": {city}" if city else "")),
                        script.get("title", "Your day on the map"), tags="movie_camera",
@@ -1589,6 +1637,6 @@ if __name__ == "__main__":
     ap.add_argument("--out")
     ap.add_argument("--send", action="store_true")
     ap.add_argument("--style")
-    ap.add_argument("--variant", default="full", choices=["full", "insta", "trip"])
+    ap.add_argument("--variant", default="full", choices=["full", "insta", "trip", "film"])
     a = ap.parse_args()
     make(a.day, a.video, a.out, a.send, a.style, a.variant)

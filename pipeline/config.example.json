@@ -25,5 +25,9 @@
  },
  "trip_style": "anime",
  "image_model": "flux2",
- "reel_style": "ink"
+ "reel_style": "ink",
+ "avoid_food_words": [],
+ "cameras": {
+  "Camera model in EXIF": "owner"
+ }
 }

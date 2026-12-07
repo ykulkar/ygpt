@@ -45,6 +45,9 @@ def script(day, ms, variant="full", ctx=None):
         (f"m{i}: Day {m.get('day_no', '?')} " if trip else f"m{i}: ")
         + f"{dt.datetime.fromtimestamp(m['ts'], comic.JST):%H:%M} {m['kind']}: {_facts_for(m)}" for i, m in enumerate(ms))
     n_lines, words = {"insta": ("5-6", "45-60"), "trip": ("10-12", "110-140")}.get(variant, ("9-11", "110-140"))
+    if variant == "full" and len(ms) < 5:  # a quiet day: fewer lines, so no single photo has to sit through a speech
+        k = 2 * len(ms) + 2
+        n_lines, words = f"{max(3, k - 1)}-{k}", f"{10 * max(3, k - 1)}-{11 * k}"
     focus = (
         "- focus on three threads, woven in naturally: HERITAGE (what a place is, its age, why it matters), FOOD (name "
         "the dishes and what makes them local, from the dish notes), and a SUBTLE INDIA thread: at most one or two quiet "
@@ -68,6 +71,7 @@ def script(day, ms, variant="full", ctx=None):
         f"\"text\": what the voice says (numbers and Japanese names written so an English voice reads them well), "
         f"\"caption\": the same line as on-screen text, with digits and normal spelling (e.g. 1345, 29.3 km, Tenryū-ji)}}]}}\n"
         f"- {n_lines} lines, {words} words in total; each line max 12 words (the picture waits for each line)\n"
+        f"- at most 2 lines for any one moment, 2 for \"open\" and 2 for \"end\"\n"
         f"- first line anchored to \"open\": a hook (it plays over a zoom from space)\n"
         f"- anchor lines to the moments they describe, in time order; skip moments rather than cram\n"
         f"- last line anchored to \"end\" and lands the route-shape punchline\n"
@@ -75,7 +79,9 @@ def script(day, ms, variant="full", ctx=None):
         f"- warm, witty, first person plural ('we'); a travel-vlog voice, not a tour guide\n"
         f"- facts only from the list above; never invent names, numbers or events\n"
         f"- never say exact distances or decimals; mention distance at most once, rounded and casual\n"
-        f"- no emojis, no hashtags")
+        f"- no emojis, no hashtags"
+        + (f"\n- never mention or allude to these foods: {', '.join(w.strip(chr(92)+'b') for w in comic.CFG.get('avoid_food_words', []))}"
+           if comic.CFG.get("avoid_food_words") else ""))
     lines = []
     try:
         sandbox = os.path.join(HERE, "cache", "claude-empty")
